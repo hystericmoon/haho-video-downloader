@@ -243,30 +243,32 @@ test('6. quality remembered after restart', async () => {
 
 // ---------------- part 1 features ----------------
 const DEFAULTS = { quality: 'Best', vf: 'MP4', af: 'MP3', subs: 'Off', lang: 'en', extras: false, sponsor: false, from: '', to: '' }
-const group = (name) => page.locator(`[role=radiogroup][aria-label="${name}"]`)
+// The options now live only in Settings (Default options), so these helpers work inside .panel.
+const openSettings = async () => { await page.click('button[aria-label="Settings"]'); await page.locator('.panel').waitFor(); await page.waitForTimeout(450) }
+const closeSettings = async () => { await page.click('.panel .back'); await page.locator('.panel').waitFor({ state: 'detached' }) }
+const group = (name) => page.locator(`.panel [role=radiogroup][aria-label="${name}"]`)
 async function configure(c = {}) {
   const o = { ...DEFAULTS, ...c }
-  if (!(await page.locator('.opt-head').getAttribute('aria-expanded').then((v) => v === 'true'))) await page.click('.opt-head')
-  await page.locator('#opt-body').waitFor()
+  await openSettings()
   await group('Quality').getByRole('radio', { name: o.quality, exact: true }).click()
   if (o.quality === 'Audio') await group('Audio format').getByRole('radio', { name: o.af, exact: true }).click()
   else await group('Video format').getByRole('radio', { name: o.vf, exact: true }).click()
   await group('Subtitles').getByRole('radio', { name: o.subs, exact: true }).click()
-  if (o.subs !== 'Off') await page.fill('#sublang', o.lang)
+  if (o.subs !== 'Off') await page.fill('#s-sublang', o.lang)
   for (const [label, want] of [['Add cover and details', o.extras], ['Skip sponsor parts (YouTube)', o.sponsor]]) {
-    const sw = page.locator(`[role=switch]:has-text("${label}")`)
+    const sw = page.locator(`.panel [role=switch]:has-text("${label}")`)
     if ((await sw.getAttribute('aria-checked') === 'true') !== want) await sw.click()
   }
-  await page.fill('input[aria-label="From"]', o.from); await page.fill('input[aria-label="To"]', o.to)
+  await page.fill('.panel input[aria-label="From"]', o.from); await page.fill('.panel input[aria-label="To"]', o.to)
+  await closeSettings()
 }
 const waitCard = async (cardLoc, timeout = 150000) => { await cardLoc.locator('.check').waitFor({ timeout }); await cardLoc.locator('button:has-text("Show in Finder")').waitFor() }
 
-test('7. options accordion, validation and settings file', async () => {
+test('7. options in Settings, validation and settings file', async () => {
   cleanFolder()
-  assert.equal(await page.locator('.opt-head').getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.locator('.opt-head').count(), 0, 'main page has no options box')
   assert.equal(await page.locator('#opt-body').count(), 0)
-  await page.click('.opt-head')
-  await page.locator('#opt-body').waitFor()
+  await openSettings()
   const labels = await group('Quality').locator('[role=radio]').allInnerTexts()
   assert.deepEqual(labels, ['Best', '4K', '1080p', '720p', 'Audio'])
   assert.deepEqual(await group('Video format').locator('[role=radio]').allInnerTexts(), ['MP4', 'MKV'])
@@ -277,28 +279,29 @@ test('7. options accordion, validation and settings file', async () => {
   await group('Quality').getByRole('radio', { name: '720p', exact: true }).click()
   assert.equal(await group('Video format').count(), 1)
   await group('Subtitles').getByRole('radio', { name: 'Save as file', exact: true }).click()
-  assert.equal(await page.inputValue('#sublang'), 'en')
+  assert.equal(await page.inputValue('#s-sublang'), 'en')
   await group('Subtitles').getByRole('radio', { name: 'Off', exact: true }).click()
   // invalid cut: inline message, nothing is started
-  await page.fill('input[aria-label="From"]', 'abc')
+  await page.fill('.panel input[aria-label="From"]', 'abc')
   assert.match(await page.locator('.cut-error').innerText(), /mm:ss/)
+  await closeSettings()
   const n = await page.locator('.card').count()
   await page.fill('input[aria-label="Video link"]', ZOO)
   await page.click('button.go')
   await page.waitForTimeout(500)
   assert.equal(await page.locator('.card').count(), n, 'no card for invalid cut')
-  await page.fill('input[aria-label="From"]', '0:10'); await page.fill('input[aria-label="To"]', '0:05')
+  await page.locator('.panel').waitFor() // a cut error opens Settings
+  await page.fill('.panel input[aria-label="From"]', '0:10'); await page.fill('.panel input[aria-label="To"]', '0:05')
   assert.match(await page.locator('.cut-error').innerText(), /after/)
-  await page.fill('input[aria-label="From"]', ''); await page.fill('input[aria-label="To"]', '')
+  await page.fill('.panel input[aria-label="From"]', ''); await page.fill('.panel input[aria-label="To"]', '')
   assert.equal(await page.locator('.cut-error').count(), 0)
+  await shot1('options-open.png')
+  await closeSettings()
   await page.fill('input[aria-label="Video link"]', '')
   await page.waitForTimeout(700)
-  await shot1('options-open.png')
   const st = JSON.parse((await import('node:fs')).readFileSync(join(userData, 'settings.json'), 'utf8'))
   assert.equal(st.maxParallel, 3)
   assert.equal(st.options.quality, '720'); assert.equal(st.options.videoFormat, 'mp4')
-  await page.click('.opt-head')
-  await page.locator('#opt-body').waitFor({ state: 'detached', timeout: 3000 })
 })
 
 let playlistFolder = ''
@@ -383,7 +386,7 @@ test('9. audio as M4A', { timeout: 180000 }, async () => {
 test('10. cut 0:05 to 0:10 is about 5 seconds', { timeout: 180000 }, async () => {
   cleanFolder()
   await configure({ quality: '720p', from: '0:05', to: '0:10' })
-  assert.match(await page.locator('.opt-sum').innerText(), /Cut/)
+  await openSettings(); assert.equal(await page.inputValue('.panel input[aria-label="From"]'), '0:05'); await closeSettings()
   await submit(ZOO)
   const card = page.locator('.card').first()
   await waitCard(card)
@@ -513,22 +516,20 @@ test('15. options remembered after restart; window size', async () => {
   await page.waitForTimeout(300)
   await app.close()
   await launch()
-  await page.click('.opt-head')
-  await page.locator('#opt-body').waitFor()
+  await openSettings()
   assert.equal(await group('Quality').locator('[aria-checked=true]').innerText(), 'Audio')
   assert.equal(await group('Audio format').locator('[aria-checked=true]').innerText(), 'FLAC')
   assert.equal(await group('Subtitles').locator('[aria-checked=true]').innerText(), 'Save as file')
-  assert.equal(await page.inputValue('#sublang'), 'all')
-  assert.equal(await page.locator('[role=switch]:has-text("Add cover")').getAttribute('aria-checked'), 'true')
-  assert.equal(await page.locator('[role=switch]:has-text("sponsor")').getAttribute('aria-checked'), 'true')
-  assert.equal(await page.inputValue('input[aria-label="From"]'), '0:01')
+  assert.equal(await page.inputValue('#s-sublang'), 'all')
+  assert.equal(await page.locator('.panel [role=switch]:has-text("Add cover")').getAttribute('aria-checked'), 'true')
+  assert.equal(await page.locator('.panel [role=switch]:has-text("sponsor")').getAttribute('aria-checked'), 'true')
+  assert.equal(await page.inputValue('.panel input[aria-label="From"]'), '0:01')
+  await closeSettings()
   const b = await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; return { size: w.getSize(), min: w.getMinimumSize(), resizable: w.isResizable() } })
   assert.deepEqual(b.size, [560, 720]); assert.deepEqual(b.min, [520, 640]); assert.equal(b.resizable, true)
 })
 
 // ---------------- part 2 features ----------------
-const openSettings = async () => { await page.click('button[aria-label="Settings"]'); await page.locator('.panel').waitFor(); await page.waitForTimeout(450) }
-const closeSettings = async () => { await page.click('.panel .back'); await page.locator('.panel').waitFor({ state: 'detached' }) }
 const sGroup = (name, p = page) => p.locator(`.panel [role=radiogroup][aria-label="${name}"]`)
 const stepper = (p = page) => p.locator('.panel [role=group][aria-label="Downloads at the same time"]')
 const settingsFile = (ud = userData) => JSON.parse(readFileSync(join(ud, 'settings.json'), 'utf8'))
