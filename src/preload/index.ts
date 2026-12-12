@@ -7,7 +7,11 @@ const sub = <T>(channel: string, cb: (e: T) => void) => {
   ipcRenderer.on(channel, h)
   return () => { ipcRenderer.removeListener(channel, h) }
 }
+const platform = process.platform
+// Lets the stylesheet pick Windows or Mac rules.
+window.addEventListener('DOMContentLoaded', () => { document.documentElement.classList.add(platform === 'win32' ? 'platform-win' : 'platform-mac') })
 const api = {
+  platform,
   getSettings: (): Promise<Settings> => ipcRenderer.invoke('getSettings'),
   setSettings: (p: SettingsPatch): Promise<Settings> => ipcRenderer.invoke('setSettings', p),
   setOptions: (o: FileOptions): Promise<void> => ipcRenderer.invoke('setOptions', o),

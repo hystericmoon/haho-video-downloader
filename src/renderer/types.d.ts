@@ -4,6 +4,7 @@ export type ControlAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' |
 declare global {
   interface Window {
     api: {
+      platform: string
       getSettings(): Promise<Settings>
       setSettings(p: SettingsPatch): Promise<Settings>
       setOptions(o: FileOptions): Promise<void>

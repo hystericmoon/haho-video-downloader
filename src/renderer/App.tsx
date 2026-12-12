@@ -152,7 +152,7 @@ export default function App() {
 
   const paste = async () => { try { setUrl((await navigator.clipboard.readText()).trim()); input.current?.focus() } catch { /* denied */ } }
   const change = async () => { const f = await window.api.pickFolder(); if (f) setFolder(f) }
-  const folderName = folder.split('/').filter(Boolean).pop() || folder
+  const folderName = folder.split(/[\\/]/).filter(Boolean).pop() || folder
 
   const setPref = async (p: SettingsPatch) => {
     setPrefs((x) => ({ ...x, ...p } as Prefs))

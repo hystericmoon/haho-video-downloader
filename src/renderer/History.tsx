@@ -4,6 +4,7 @@ import { formatBytes } from '../main/format'
 import { searchHistory } from '../main/history'
 import type { HistoryView } from './types'
 import { Badge, IClose, IconBtn, ICopy, IDownload, IFolder, ISearch } from './ui'
+import { revealLabel } from '../main/platform-ui'
 
 const when = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -28,7 +29,7 @@ function Row({ e, onAgain }: { e: HistoryView; onAgain: (url: string) => void })
       <div className="actions hactions">
         {e.status === 'done' && (
           <span className={gone ? 'off' : ''}>
-            <IconBtn tip={gone ? 'File moved or deleted' : 'Show in Finder'} onClick={() => { if (!gone) window.api.revealInFinder(e.path) }}><IFolder /></IconBtn>
+            <IconBtn tip={gone ? 'File moved or deleted' : revealLabel(window.api.platform)} onClick={() => { if (!gone) window.api.revealInFinder(e.path) }}><IFolder /></IconBtn>
           </span>
         )}
         <IconBtn tip={copied ? 'Copied' : 'Copy link'} onClick={() => { window.api.copyText(e.url); setCopied(true); setTimeout(() => setCopied(false), 1400) }}><ICopy /></IconBtn>

@@ -1,11 +1,12 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { join, basename, dirname } from 'node:path'
+import { join, basename, dirname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
 import { buildArgs, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, validateCut } from './args'
 import { buildProbeArgs, parseProbe } from './playlist'
+import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
 import { clampParallel, pickToStart } from './queue'
 import { qualityLabel } from './format'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
@@ -28,7 +29,7 @@ function loadSettings(): Settings {
     if (typeof j.folder === 'string' && existsSync(j.folder)) d.folder = j.folder
     d.maxParallel = clampParallel(j.maxParallel, 3, 5)
     d.speedLimit = normalizeSpeed(j.speedLimit)
-    d.browser = normalizeBrowser(j.browser)
+    d.browser = effectiveBrowser(normalizeBrowser(j.browser))
     d.catchLinks = j.catchLinks === true
     d.autoUpdate = j.autoUpdate !== false
     d.lastUpdateCheck = typeof j.lastUpdateCheck === 'number' ? j.lastUpdateCheck : 0
@@ -40,20 +41,17 @@ function loadSettings(): Settings {
 function saveSettings(s: Settings) { try { writeJsonAtomic(settingsPath(), s) } catch { /* ignore */ } }
 
 function findTool(name: string): string | null {
-  for (const dir of ['/opt/homebrew/bin', '/usr/local/bin']) {
-    const p = join(dir, name)
-    if (existsSync(p)) return p
-  }
+  for (const p of toolPaths(name, process.platform, process.resourcesPath)) if (existsSync(p)) return p
   return null
 }
 
 // ---- yt-dlp: the app's own copy first, then Homebrew ----
-const binPath = () => join(app.getPath('userData'), 'bin', 'yt-dlp')
+const binPath = () => join(app.getPath('userData'), 'bin', ytdlpInstallName(process.platform))
 let toolInfo: ToolInfo = { version: '', source: 'none', path: '', phase: 'idle', message: '', lastCheck: 0 }
 const ytdlpPath = (): string | null => toolInfo.path || process.env['VD_YTDLP'] || findTool('yt-dlp')
 
 async function refreshTool() {
-  const cands = process.env['VD_YTDLP'] ? [{ path: process.env['VD_YTDLP'], source: 'system' as const }] : toolCandidates(app.getPath('userData'))
+  const cands = process.env['VD_YTDLP'] ? [{ path: process.env['VD_YTDLP'], source: 'system' as const }] : toolCandidates(app.getPath('userData'), process.platform, process.resourcesPath)
   const t = await selectTool(cands, existsSync, versionOfAsync)
   toolInfo = { ...toolInfo, version: t?.version ?? '', source: t?.source ?? 'none', path: t?.path ?? '', lastCheck: loadSettings().lastUpdateCheck }
   if (t) primeJs(t.path)
@@ -65,7 +63,7 @@ const sendTool = () => { if (win && !win.isDestroyed()) win.webContents.send('to
 const jsFlagCache = new Map<string, boolean>()
 function primeJs(ytdlp: string) {
   if (jsFlagCache.has(ytdlp)) return
-  execFile(ytdlp, ['--help'], { encoding: 'utf8', maxBuffer: 8e6, timeout: 60000 }, (err, out) => { jsFlagCache.set(ytdlp, !err && String(out).includes('--js-runtimes')) })
+  execFile(ytdlp, ['--help'], { encoding: 'utf8', maxBuffer: 8e6, timeout: 60000, windowsHide: true }, (err, out) => { jsFlagCache.set(ytdlp, !err && String(out).includes('--js-runtimes')) })
 }
 function jsRuntimeSupported(ytdlp: string): boolean { return jsFlagCache.get(ytdlp) ?? false }
 
@@ -95,11 +93,20 @@ function autoCheck() {
 let win: BrowserWindow | null = null
 const send = (e: ProgressEvent) => { if (win && !win.isDestroyed()) win.webContents.send('progress', e) }
 
-// Starts a child in its own process group so we can stop yt-dlp and ffmpeg together.
+// Mac: the child runs in its own process group, so one signal stops yt-dlp and ffmpeg together.
+// Windows: taskkill /T ends the whole tree. It cannot send a gentle stop, so SIGINT becomes a hard stop there.
 function killTree(child: ChildProcess | undefined, sig: NodeJS.Signals = 'SIGTERM') {
   if (!child || child.pid === undefined) return
-  try { process.kill(-child.pid, sig) } catch { try { child.kill(sig) } catch { /* gone */ } }
+  const plan = killPlan(child.pid, process.platform, sig)
+  if (plan.kind === 'taskkill') {
+    execFile(plan.cmd, plan.args, { windowsHide: true }, () => { try { child.kill() } catch { /* gone */ } })
+    return
+  }
+  try { process.kill(plan.pid, plan.sig) } catch { try { child.kill(sig) } catch { /* gone */ } }
 }
+
+// The JavaScript runtime for YouTube: Homebrew node on Mac when present, else Electron itself running as plain Node.
+function jsInfo() { return jsRuntime(process.platform, process.execPath, findTool('node') ?? undefined) }
 
 // ---- probe: is this one video or a list? ----
 const probes = new Map<string, ChildProcess>()
@@ -108,9 +115,10 @@ function probe(id: string, url: string): Promise<ProbeResult> {
   return new Promise((resolve) => {
     if (!isHttpUrl(url)) return resolve({ kind: 'error', message: 'This does not look like a web link. Check it and try again.' })
     const ytdlp = ytdlpPath()
-    if (!ytdlp || !findTool('ffmpeg')) return resolve({ kind: 'error', message: 'yt-dlp or ffmpeg is missing. Install them with Homebrew.' })
+    if (!ytdlp || !findTool('ffmpeg')) return resolve({ kind: 'error', message: missingToolsMessage() })
     const browser = loadSettings().browser
-    const child = spawn(ytdlp, buildProbeArgs(url.trim(), findTool('node') ?? undefined, jsRuntimeSupported(ytdlp), browser), { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    const js = jsInfo()
+    const child = spawn(ytdlp, buildProbeArgs(url.trim(), js.path, jsRuntimeSupported(ytdlp), browser), { stdio: ['ignore', 'pipe', 'pipe'], env: runtimeEnv(process.env, js.electronAsNode), ...spawnOptions() })
     probes.set(id, child)
     const chunks: Buffer[] = []
     let err = '', size = 0, killed = false
@@ -192,7 +200,7 @@ function findFinished(filename: string): string {
 function cleanPartials(folder: string, filename: string) {
   if (!filename) return
   const stem = basename(filename).replace(/\.[^.]+$/, '')
-  const dir = filename.includes('/') ? dirname(filename) : folder
+  const dir = isAbsolute(filename) ? dirname(filename) : folder
   try {
     for (const f of readdirSync(dir)) {
       if (f.startsWith(stem) && (/\.(part|ytdl)$/.test(f) || /\.f[\w-]+\.\w+(\.part)?$/.test(f))) rmSync(join(dir, f), { force: true })
@@ -208,13 +216,14 @@ function pump() {
 
 function runJob(j: Job) {
   const ytdlp = ytdlpPath(), ffmpeg = findTool('ffmpeg')
-  if (!ytdlp || !ffmpeg) { endJob(j, 'error', { message: 'yt-dlp or ffmpeg is missing. Install them with Homebrew.' }); return }
+  if (!ytdlp || !ffmpeg) { endJob(j, 'error', { message: missingToolsMessage() }); return }
   const st = loadSettings()
   const pl = j.playlist
   const runIdx = pl ? pl.indexes.filter((i) => !j.done.has(i)) : []
   if (pl && runIdx.length === 0) { finishPlaylist(j, 0, '', st.browser); return }
+  const js = jsInfo()
   const args = buildArgs({
-    url: j.url, options: j.options, folder: j.folder, ffmpeg, nodePath: findTool('node') ?? undefined,
+    url: j.url, options: j.options, folder: j.folder, ffmpeg, nodePath: js.path,
     jsRuntimeSupported: jsRuntimeSupported(ytdlp), playlist: pl ? { title: pl.title, indexes: runIdx } : undefined, resume: j.resumed,
     browser: st.browser, speedLimit: st.speedLimit, live: j.live ? { wait: j.wait } : undefined
   })
@@ -222,7 +231,7 @@ function runJob(j: Job) {
   j.state = 'running'; j.stopping = null
   jobPatch(j, { state: 'running', message: '', speed: '', eta: '', fix: '' })
   if (pl) for (const i of runIdx) { j.failed.delete(i); itemPatch(j, i, { status: 'pending', message: '' }) }
-  const child = spawn(ytdlp, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const child = spawn(ytdlp, args, { stdio: ['ignore', 'pipe', 'pipe'], env: runtimeEnv(process.env, js.electronAsNode), ...spawnOptions() })
   j.child = child
   // Live recording: show the size and time from the files on disk.
   let ticker: NodeJS.Timeout | undefined, liveStart = 0
@@ -379,7 +388,9 @@ function createWindow() {
   win = new BrowserWindow({
     width: 560, height: 720, minWidth: 520, minHeight: 640, resizable: true,
     backgroundColor: '#141416',
-    titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 },
+    ...(isWin(process.platform)
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#141416', symbolColor: '#ffffff', height: 56 }, icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.ico') }
+      : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 16 } }),
     webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -395,7 +406,7 @@ app.whenReady().then(() => {
     const o = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>
     if ('maxParallel' in o) n.maxParallel = clampParallel(o.maxParallel, cur.maxParallel, 5)
     if ('speedLimit' in o) n.speedLimit = normalizeSpeed(o.speedLimit)
-    if ('browser' in o) n.browser = normalizeBrowser(o.browser)
+    if ('browser' in o) n.browser = effectiveBrowser(normalizeBrowser(o.browser))
     if ('catchLinks' in o) n.catchLinks = o.catchLinks === true
     if ('autoUpdate' in o) n.autoUpdate = o.autoUpdate === true
     if ('options' in o) n.options = normalizeOptions(o.options)

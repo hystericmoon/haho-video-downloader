@@ -1,4 +1,5 @@
 import { motion } from 'motion/react'
+import { browserOptions, isWin, WIN_BROWSER_HINT } from '../main/platform-ui'
 import type { Browser, FileOptions, Settings, SettingsPatch, SpeedLimit, ToolInfo } from './types'
 import { OptionsFields, QUALITY_OPTIONS } from './Options'
 import { IBack, Seg, Stepper, Switch } from './ui'
@@ -12,7 +13,7 @@ const BROWSERS: { id: Browser; label: string }[] = [
 
 function toolLine(t: ToolInfo | null): string {
   if (!t || t.source === 'none') return t ? 'yt-dlp was not found' : 'yt-dlp'
-  return `yt-dlp ${t.version} · ${t.source === 'app' ? 'kept up to date by this app' : 'from Homebrew'}`
+  return `yt-dlp ${t.version} · ${t.source === 'app' ? 'kept up to date by this app' : isWin(window.api.platform) ? 'included with this app' : 'from Homebrew'}`
 }
 
 export function SettingsPanel({ prefs, folder, options, tool, onPref, onOptions, onFolder, onCheck, onBack }: {
@@ -51,8 +52,9 @@ export function SettingsPanel({ prefs, folder, options, tool, onPref, onOptions,
 
         <section className="s-block">
           <div className="s-top"><span className="s-label">Browser sign-in</span></div>
-          <Seg id="s-browser" small label="Browser sign-in" value={prefs.browser} options={BROWSERS} onChange={(b) => onPref({ browser: b })} />
+          <Seg id="s-browser" small label="Browser sign-in" value={prefs.browser} options={browserOptions(BROWSERS, window.api.platform)} onChange={(b) => onPref({ browser: b })} />
           <div className="s-help">Lets the app open private posts you can see in that browser.</div>
+          {isWin(window.api.platform) && <div className="s-help">{WIN_BROWSER_HINT}</div>}
         </section>
 
         <section className="s-block">

@@ -15,5 +15,36 @@
     "category": "public.app-category.utilities",
     "icon": "build/icon.icns"
   },
-  "npmRebuild": false
+  "npmRebuild": false,
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "extraResources": [
+      {
+        "from": "vendor/win",
+        "to": "bin",
+        "filter": [
+          "*.exe"
+        ]
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "perMachine": false,
+    "createDesktopShortcut": true,
+    "shortcutName": "Haho Video Downloader"
+  }
 }

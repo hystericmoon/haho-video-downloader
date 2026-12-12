@@ -89,7 +89,12 @@ export function isYouTubeUrl(url: string): boolean {
 export function safeFolderName(title: string): string {
   let v = title.replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim()
   v = v.replace(/^\.+/, '').replace(/[. ]+$/, '').slice(0, 80).trim()
-  return v || 'Playlist'
+  return avoidReserved(v || 'Playlist')
+}
+// Windows cannot use these names, with or without an extension. Adding "_" is harmless on Mac.
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+export function avoidReserved(name: string): string {
+  return RESERVED.test(name.split('.')[0].trimEnd()) ? name + '_' : name
 }
 const escTemplate = (s: string) => s.replace(/%/g, '%%')
 
@@ -193,7 +198,7 @@ export function buildArgs(a: ArgInput): string[] {
   const cut = validateCut(o.from, o.to)
   if (cut.ok && cut.section) args.push('--download-sections', cut.section, '--force-keyframes-at-cuts')
 
-  const base = `${a.folder.replace(/\/+$/, '')}/${escTemplate(siteFolderName(a.url))}`
+  const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.url))}`
   const out = a.playlist
     ? `${base}/${escTemplate(safeFolderName(a.playlist.title))}/%(playlist_index)03d - %(title)s.%(ext)s`
     : `${base}/%(title)s.%(ext)s`

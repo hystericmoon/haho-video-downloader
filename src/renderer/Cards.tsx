@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { formatBytes, formatElapsed } from '../main/format'
 import type { ControlAction, ItemView, JobView } from './types'
 import { Badge, IChevron, IClose, IconBtn, IPause, IPlay, IRetry, IStop } from './ui'
+import { revealLabel } from '../main/platform-ui'
 
 export interface Card extends JobView { enqueued: boolean; expanded: boolean }
 export interface CardActions { control: (id: string, a: ControlAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void }
@@ -80,7 +81,7 @@ function Status({ c, a }: { c: Card; a: CardActions }) {
   }
   if (c.state === 'done') return (
     <div className="row meta"><span className="ok"><Check /> {isGroup ? count : 'Saved'}</span>
-      <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>Show in Finder</button></div>
+      <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>{revealLabel(window.api.platform)}</button></div>
   )
   if (c.state === 'cancelled') return <div className="meta">Cancelled{isGroup && done ? ` · ${count}` : ''}</div>
   return (

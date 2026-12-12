@@ -5,6 +5,8 @@ import { pickToStart, clampParallel } from '../src/main/queue.ts'
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
 import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
 import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
+import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, spawnOptions, jsRuntime, runtimeEnv, missingToolsMessage, browserOptions, effectiveBrowser, revealLabel, WIN_BROWSER_HINT } from '../src/main/platform.ts'
+import { avoidReserved } from '../src/main/args.ts'
 import { formatElapsed, formatBytes, qualityLabel } from '../src/main/format.ts'
 import { liveKind } from '../src/main/playlist.ts'
 import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -387,4 +389,68 @@ test('tool selection order', async () => {
   assert.equal((await selectTool(c, (p) => p === '/usr/local/bin/yt-dlp', v)).source, 'system')
   assert.equal(await selectTool(c, () => false, v), null); assert.equal(await selectTool(c, all, () => null), null)
   assert.equal((await selectTool(c, all, async (p) => (p.startsWith('/ud') ? '2026.12.06' : null))).version, '2026.12.06', 'async check')
+})
+
+test('platform: tool candidates', () => {
+  assert.deepEqual(toolCandidates('/ud', 'darwin').map((x) => x.path), ['/ud/bin/yt-dlp', '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp'], 'Mac unchanged')
+  const w = ytdlpCandidates('C:\\ud', 'win32', 'C:\\app\\resources')
+  assert.deepEqual(w.map((x) => x.path), ['C:\\ud\\bin\\yt-dlp.exe', 'C:\\app\\resources\\bin\\yt-dlp.exe'])
+  assert.deepEqual(w.map((x) => x.source), ['app', 'system'])
+  assert.deepEqual(toolPaths('ffmpeg', 'win32', 'C:\\app\\resources'), ['C:\\app\\resources\\bin\\ffmpeg.exe'])
+  assert.deepEqual(toolPaths('ffmpeg', 'darwin'), ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'])
+  assert.deepEqual(toolPaths('node', 'win32', ''), [], 'no resources path, no guess')
+})
+
+test('platform: updater asset and install name', async () => {
+  assert.equal(ytdlpAsset('darwin'), 'yt-dlp_macos'); assert.equal(ytdlpAsset('win32'), 'yt-dlp.exe')
+  assert.equal(ytdlpInstallName('darwin'), 'yt-dlp'); assert.equal(ytdlpInstallName('win32'), 'yt-dlp.exe')
+  const base = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/'
+  const rel = { tag_name: '2026.12.06', assets: ['yt-dlp_macos', 'yt-dlp.exe', 'SHA2-256SUMS'].map((name) => ({ name, browser_download_url: base + name })) }
+  assert.equal(pickAssets(rel, 'win32').binUrl, base + 'yt-dlp.exe')
+  assert.equal(pickAssets(rel, 'darwin').binUrl, base + 'yt-dlp_macos')
+  assert.equal(pickAssets({ ...rel, assets: [rel.assets[0], rel.assets[2]] }, 'win32'), null, 'no Windows file')
+})
+
+test('platform: kill and spawn per system', () => {
+  assert.deepEqual(killPlan(42, 'win32'), { kind: 'taskkill', cmd: 'taskkill', args: ['/pid', '42', '/T', '/F'] })
+  assert.deepEqual(killPlan(42, 'win32', 'SIGINT'), { kind: 'taskkill', cmd: 'taskkill', args: ['/pid', '42', '/T', '/F'] }, 'no gentle stop on Windows')
+  assert.deepEqual(killPlan(42, 'darwin'), { kind: 'signal', pid: -42, sig: 'SIGTERM' })
+  assert.deepEqual(killPlan(42, 'darwin', 'SIGINT'), { kind: 'signal', pid: -42, sig: 'SIGINT' })
+  assert.deepEqual(spawnOptions('win32'), { windowsHide: true }); assert.deepEqual(spawnOptions('darwin'), { detached: true })
+})
+
+test('platform: JavaScript runtime', () => {
+  assert.deepEqual(jsRuntime('win32', 'C:\\app\\Haho.exe', 'C:\\node.exe'), { path: 'C:\\app\\Haho.exe', electronAsNode: true }, 'Windows always uses Electron')
+  assert.deepEqual(jsRuntime('win32', 'C:\\app\\Haho.exe'), { path: 'C:\\app\\Haho.exe', electronAsNode: true })
+  assert.deepEqual(jsRuntime('darwin', '/E', '/opt/homebrew/bin/node'), { path: '/opt/homebrew/bin/node', electronAsNode: false }, 'Mac keeps Homebrew node')
+  assert.deepEqual(jsRuntime('darwin', '/E'), { path: '/E', electronAsNode: true }, 'Mac falls back to Electron')
+  assert.equal(runtimeEnv({ A: '1' }, true).ELECTRON_RUN_AS_NODE, '1'); assert.equal(runtimeEnv({ A: '1' }, true).A, '1')
+  assert.equal(runtimeEnv({ A: '1' }, false).ELECTRON_RUN_AS_NODE, undefined)
+})
+
+test('platform: texts and lists', () => {
+  assert.match(missingToolsMessage('darwin'), /Homebrew/)
+  assert.equal(missingToolsMessage('win32'), 'yt-dlp or ffmpeg is missing. Reinstall Haho Video Downloader.')
+  assert.ok(!/Homebrew/.test(missingToolsMessage('win32')))
+  const list = ['off', 'safari', 'chrome', 'firefox'].map((id) => ({ id }))
+  assert.deepEqual(browserOptions(list, 'win32').map((b) => b.id), ['off', 'chrome', 'firefox'])
+  assert.deepEqual(browserOptions(list, 'darwin').map((b) => b.id), ['off', 'safari', 'chrome', 'firefox'])
+  assert.equal(effectiveBrowser('safari', 'win32'), 'off'); assert.equal(effectiveBrowser('safari', 'darwin'), 'safari'); assert.equal(effectiveBrowser('chrome', 'win32'), 'chrome')
+  assert.equal(revealLabel('win32'), 'Show in File Explorer'); assert.equal(revealLabel('darwin'), 'Show in Finder')
+  assert.match(WIN_BROWSER_HINT, /Firefox works best on Windows/)
+})
+
+test('platform: Windows reserved folder names', () => {
+  for (const n of ['CON', 'con', 'PRN', 'Aux', 'NUL', 'COM1', 'com9', 'LPT1', 'lpt9', 'CON.txt', 'nul.tar.gz']) assert.equal(safeFolderName(n), n + '_', n)
+  for (const n of ['COM0', 'CONSOLE', 'Console', 'LPT10', 'my con', 'Playlist']) assert.equal(safeFolderName(n), n, n)
+  assert.equal(avoidReserved('NUL'), 'NUL_')
+  assert.equal(siteFolderName('https://con.com/x'), 'Con_'); assert.equal(siteFolderName('https://www.aux.tv/x'), 'Aux_')
+  assert.equal(siteFolderName('https://youtube.com/x'), 'YouTube')
+  assert.equal(safeFolderName('Nice show. '), 'Nice show'); assert.equal(safeFolderName('end.'), 'end')
+  assert.ok(!/[. ]$/.test(safeFolderName('aux. ')))
+})
+
+test('output path accepts a Windows folder', () => {
+  const a = buildArgs({ url: 'https://vimeo.com/1', options: DEFAULT_OPTIONS, folder: 'C:\\Users\\a\\Downloads\\', ffmpeg: 'C:\\f.exe' })
+  assert.equal(a[a.indexOf('-o') + 1], 'C:\\Users\\a\\Downloads/Vimeo/%(title)s.%(ext)s')
 })

@@ -19,6 +19,9 @@ button { cursor: pointer; border: 0; background: none; }
   background: rgba(255,255,255,.07); border: .5px solid rgba(255,255,255,.18); box-shadow: inset 0 .5px 0 rgba(255,255,255,.18); transition: background .15s, color .15s, transform .25s; }
 .gear:hover { background: rgba(255,255,255,.16); color: #fff; }
 .gear.on { background: rgba(255,255,255,.2); color: #fff; transform: rotate(60deg); }
+/* Windows: Inter instead of the Mac system font. The gear moves left so it clears the caption buttons. */
+.platform-win, .platform-win button, .platform-win input { font-family: 'Inter Variable', 'Segoe UI', sans-serif; }
+.platform-win .gear { right: auto; left: 16px; }
 .glow { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .5; pointer-events: none; }
 .g1 { width: 280px; height: 280px; background: #3b4cca; top: -90px; left: -60px; opacity: .35; }
 .g2 { width: 260px; height: 260px; background: #8a3fb0; bottom: 40px; right: -80px; opacity: .28; }

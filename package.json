@@ -10,9 +10,11 @@
     "build": "electron-vite build",
     "package": "electron-vite build && electron-builder --mac dir --arm64 --config electron-builder.json && rm -rf \"dist/Haho Video Downloader.app\" && mv \"dist/mac-arm64/Haho Video Downloader.app\" dist/ && rm -rf dist/mac-arm64",
     "test:e2e": "electron-vite build && node scripts/e2e.mjs",
-    "test:parser": "node --experimental-strip-types --no-warnings scripts/test-parser.mjs"
+    "test:parser": "node --experimental-strip-types --no-warnings scripts/test-parser.mjs",
+    "package:win": "electron-vite build && node scripts/fetch-win-tools.mjs && electron-builder --win nsis --x64 --config electron-builder.json"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
     "motion": "^15.0.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
