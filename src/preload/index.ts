@@ -1,0 +1,31 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
+
+export type ControlAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' | 'stop'
+const sub = <T>(channel: string, cb: (e: T) => void) => {
+  const h = (_: unknown, e: T) => cb(e)
+  ipcRenderer.on(channel, h)
+  return () => { ipcRenderer.removeListener(channel, h) }
+}
+const api = {
+  getSettings: (): Promise<Settings> => ipcRenderer.invoke('getSettings'),
+  setSettings: (p: SettingsPatch): Promise<Settings> => ipcRenderer.invoke('setSettings', p),
+  setOptions: (o: FileOptions): Promise<void> => ipcRenderer.invoke('setOptions', o),
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pickFolder'),
+  probe: (id: string, url: string): Promise<ProbeResult> => ipcRenderer.invoke('probe', { id, url }),
+  enqueue: (req: EnqueueRequest): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('enqueue', req),
+  control: (id: string, action: ControlAction): Promise<void> => ipcRenderer.invoke('control', id, action),
+  revealInFinder: (p: string): Promise<void> => ipcRenderer.invoke('revealInFinder', p),
+  readClipboard: (): Promise<string> => ipcRenderer.invoke('readClipboard'),
+  copyText: (t: string): Promise<void> => ipcRenderer.invoke('copyText', t),
+  openFullDisk: (): Promise<void> => ipcRenderer.invoke('openFullDisk'),
+  historyList: (): Promise<HistoryView[]> => ipcRenderer.invoke('historyList'),
+  historyRemove: (id: string): Promise<void> => ipcRenderer.invoke('historyRemove', id),
+  historyClear: (): Promise<void> => ipcRenderer.invoke('historyClear'),
+  getToolInfo: (): Promise<ToolInfo> => ipcRenderer.invoke('getToolInfo'),
+  checkUpdate: (): Promise<ToolInfo> => ipcRenderer.invoke('checkUpdate'),
+  onProgress: (cb: (e: ProgressEvent) => void) => sub('progress', cb),
+  onTool: (cb: (t: ToolInfo) => void) => sub('tool', cb),
+  onHistory: (cb: () => void) => sub('history', cb)
+}
+contextBridge.exposeInMainWorld('api', api)

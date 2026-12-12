@@ -1,0 +1,19 @@
+{
+  "appId": "local.personal.videodownloader",
+  "productName": "Haho Video Downloader",
+  "directories": {
+    "output": "dist",
+    "buildResources": "build"
+  },
+  "files": [
+    "out/**/*",
+    "package.json"
+  ],
+  "mac": {
+    "target": "dir",
+    "identity": null,
+    "category": "public.app-category.utilities",
+    "icon": "build/icon.icns"
+  },
+  "npmRebuild": false
+}

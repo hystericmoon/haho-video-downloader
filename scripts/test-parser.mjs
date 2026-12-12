@@ -1,0 +1,390 @@
+import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
+import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
+import { buildProbeArgs, parseProbe, formatDuration } from '../src/main/playlist.ts'
+import { pickToStart, clampParallel } from '../src/main/queue.ts'
+import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
+import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
+import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
+import { formatElapsed, formatBytes, qualityLabel } from '../src/main/format.ts'
+import { liveKind } from '../src/main/playlist.ts'
+import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+const FF = '/opt/homebrew/bin/ffmpeg'
+const base = { url: 'https://www.youtube.com/watch?v=x', folder: '/tmp/o/', ffmpeg: FF }
+const opts = (p = {}) => ({ ...DEFAULT_OPTIONS, ...p })
+const args = (p = {}, extra = {}) => buildArgs({ ...base, options: opts(p), ...extra })
+const val = (a, flag) => a[a.indexOf(flag) + 1]
+const has = (a, flag) => a.includes(flag)
+
+test('parseLine', () => {
+  assert.equal(parseLine('VDPROG| 45.3%|1.20MiB/s|00:05').percent, 45.3)
+  assert.equal(parseLine('VDPROG| 45.3%|1.20MiB/s|00:05').speed, '1.20MiB/s')
+  assert.equal(parseLine('VDPROG|100.0%|Unknown B/s|Unknown').speed, '')
+  const m = parseLine('VDMETA {"title":"Me | zoo","thumbnail":"https://i/x.jpg","filename":"/tmp/a/Me.mp4","extractor_key":"Youtube","webpage_url_domain":"youtube.com"}')
+  assert.equal(m.title, 'Me | zoo'); assert.equal(m.site, 'Youtube'); assert.equal(m.domain, 'youtube.com')
+  assert.deepEqual(parseLine('VDFILE /tmp/a/Me.mp4'), { kind: 'file', path: '/tmp/a/Me.mp4' })
+  assert.deepEqual(parseLine('[download] Downloading item 3 of 12'), { kind: 'item', pos: 3, total: 12 })
+  assert.equal(parseLine('[download] Destination: x'), null)
+  assert.equal(parseLine('VDMETA {broken'), null)
+  assert.equal(errorLineId('ERROR: [youtube] abc123: Video unavailable'), 'abc123')
+  assert.equal(errorLineId('ERROR: unable to download'), '')
+})
+
+test('isHttpUrl', () => {
+  assert.ok(isHttpUrl('https://a.b/c') && isHttpUrl('http://a.b'))
+  assert.ok(!isHttpUrl('file:///etc/passwd') && !isHttpUrl('javascript:1') && !isHttpUrl('nope') && !isHttpUrl(''))
+})
+
+test('friendlyError', () => {
+  const signin = 'This post needs a sign-in. Turn on browser sign-in in Settings.'
+  assert.equal(friendlyError('ERROR: [youtube] x: Sign in to confirm you’re not a bot'), signin)
+  assert.equal(friendlyError('ERROR: Private video. Sign in if you\'ve been granted access'), signin)
+  assert.equal(friendlyError('ERROR: [vimeo] login required'), signin)
+  assert.equal(friendlyError('ERROR: Video unavailable'), 'This video is not available anymore.')
+  assert.match(friendlyError('getaddrinfo failed'), /connection/)
+  assert.equal(friendlyError('ERROR: Unsupported URL: https://example.com'), 'This link didn’t work. Check it and try again.')
+  assert.equal(friendlyError(''), 'This link didn’t work. Check it and try again.')
+  assert.ok(!/ERROR|yt-dlp|http/i.test(friendlyError('ERROR: [x] boom https://a')))
+})
+
+test('time validator', () => {
+  assert.equal(parseTime('0:05'), 5); assert.equal(parseTime('1:30'), 90); assert.equal(parseTime('01:02:03'), 3723); assert.equal(parseTime(' 12:00 '), 720)
+  for (const bad of ['', 'abc', '5', '1:60', '1:2:3:4', '-1:00', '1.5', '1:5x', '0:00:60', '1:60:00']) assert.equal(parseTime(bad), null, bad)
+  assert.deepEqual(validateCut('', ''), { ok: true, section: null })
+  assert.deepEqual(validateCut('0:05', '0:10'), { ok: true, section: '*0:05-0:10' })
+  assert.deepEqual(validateCut('1:00', ''), { ok: true, section: '*1:00-inf' })
+  assert.deepEqual(validateCut('', '0:30'), { ok: true, section: '*0:00-0:30' })
+  assert.deepEqual(validateCut('0:10', '1:00:00'), { ok: true, section: '*0:10-1:00:00' })
+  assert.equal(validateCut('abc', '').ok, false)
+  assert.equal(validateCut('', 'x').ok, false)
+  assert.match(validateCut('1:xx', '').error, /mm:ss/)
+  assert.equal(validateCut('0:10', '0:10').ok, false)
+  assert.match(validateCut('0:20', '0:10').error, /after/)
+})
+
+test('quality x format selectors', () => {
+  assert.equal(formatSelector(opts()), 'bv*+ba[ext=m4a]/bv*+ba/b/b')
+  assert.equal(formatSelector(opts({ quality: '4k' })), 'bv*[height<=2160]+ba[ext=m4a]/bv*[height<=2160]+ba/b[height<=2160]/b')
+  assert.equal(formatSelector(opts({ quality: '1080' })), 'bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b')
+  assert.ok(formatSelector(opts({ quality: '720' })).startsWith('bv*[vcodec^=avc1][height<=720]+ba[ext=m4a]/'))
+  assert.ok(formatSelector(opts({ quality: '720' })).endsWith('/b[height<=720]/b'))
+  assert.equal(formatSelector(opts({ quality: '720', videoFormat: 'mkv' })), 'bv*[height<=720]+ba/b[height<=720]/b')
+  assert.equal(formatSelector(opts({ quality: 'best', videoFormat: 'mkv' })), 'bv*+ba/b/b')
+  assert.equal(formatSelector(opts({ quality: 'audio' })), 'bestaudio/best')
+  assert.equal(formatSelector(opts({ quality: 'audio', audioFormat: 'm4a' })), 'bestaudio[ext=m4a]/bestaudio/best')
+  for (const q of ['best', '4k', '1080', '720', 'audio'])
+    for (const vf of ['mp4', 'mkv']) assert.ok(formatSelector(opts({ quality: q, videoFormat: vf })).split('/').length >= 2)
+})
+
+test('video args', () => {
+  for (const q of ['best', '4k', '1080', '720']) {
+    const a = args({ quality: q })
+    assert.equal(val(a, '-f'), formatSelector(opts({ quality: q })))
+    assert.equal(val(a, '--merge-output-format'), 'mp4'); assert.equal(val(a, '--remux-video'), 'mp4')
+    assert.ok(!has(a, '-x'))
+  }
+  const k = args({ quality: '1080', videoFormat: 'mkv' })
+  assert.equal(val(k, '--merge-output-format'), 'mkv'); assert.equal(val(k, '--remux-video'), 'mkv')
+  assert.ok(has(args(), '--no-playlist'))
+  assert.ok(!has(args(), '--yes-playlist') && !has(args(), '--ignore-errors'))
+  assert.equal(val(args(), '-o'), '/tmp/o/YouTube/%(title)s.%(ext)s')
+  assert.equal(args().at(-1), base.url); assert.equal(args().at(-2), '--')
+  for (const x of args()) assert.equal(typeof x, 'string')
+})
+
+test('audio args', () => {
+  for (const f of ['mp3', 'm4a', 'flac']) {
+    const a = args({ quality: 'audio', audioFormat: f })
+    assert.ok(has(a, '-x')); assert.equal(val(a, '--audio-format'), f)
+    assert.ok(!has(a, '--merge-output-format') && !has(a, '--remux-video'))
+  }
+})
+
+test('subtitles', () => {
+  assert.ok(!has(args(), '--sub-langs') && !has(args(), '--embed-subs') && !has(args(), '--write-subs'))
+  const f = args({ subs: 'file', subLangs: 'en' })
+  assert.ok(has(f, '--write-subs')); assert.equal(val(f, '--sub-langs'), 'en'); assert.equal(val(f, '--convert-subs'), 'srt'); assert.ok(!has(f, '--embed-subs')); assert.ok(has(f, '--write-auto-subs'))
+  const e = args({ subs: 'embed', subLangs: 'de' })
+  assert.ok(has(e, '--embed-subs')); assert.equal(val(e, '--sub-langs'), 'de'); assert.ok(!has(e, '--write-subs'))
+  const all = args({ subs: 'embed', subLangs: 'ALL' })
+  assert.equal(val(all, '--sub-langs'), 'all'); assert.ok(!has(all, '--write-auto-subs'))
+  assert.ok(!has(args({ subs: 'file', subLangs: 'en' }, { url: 'https://www.ted.com/talks/x' }), '--write-auto-subs'), 'no auto captions off YouTube')
+  assert.equal(val(args({ subs: 'file', subLangs: '  ' }), '--sub-langs'), 'en')
+  assert.equal(val(args({ subs: 'file', subLangs: 'en,de' }), '--sub-langs'), 'en,de')
+  assert.ok(!has(args({ quality: 'audio', subs: 'embed' }), '--embed-subs'))
+  assert.ok(has(args({ quality: 'audio', subs: 'file' }), '--write-subs'))
+  assert.equal(normalizeLangs('en; rm -rf /'), 'enrm-rf')
+  assert.equal(normalizeLangs(5), 'en')
+})
+
+test('cover and details', () => {
+  assert.ok(!has(args(), '--embed-thumbnail'))
+  const a = args({ extras: true })
+  assert.ok(has(a, '--embed-thumbnail') && has(a, '--embed-metadata') && has(a, '--embed-chapters'))
+  assert.ok(has(args({ extras: true, quality: 'audio', audioFormat: 'mp3' }), '--embed-thumbnail'))
+  const fl = args({ extras: true, quality: 'audio', audioFormat: 'flac' })
+  assert.ok(!has(fl, '--embed-thumbnail') && has(fl, '--embed-metadata'))
+})
+
+test('sponsorblock only on youtube', () => {
+  assert.equal(val(args({ sponsor: true }), '--sponsorblock-remove'), 'sponsor,selfpromo,interaction')
+  assert.ok(!has(args({ sponsor: false }), '--sponsorblock-remove'))
+  assert.ok(!has(args({ sponsor: true }, { url: 'https://www.dailymotion.com/video/x1' }), '--sponsorblock-remove'))
+  assert.ok(has(args({ sponsor: true }, { url: 'https://youtu.be/abc' }), '--sponsorblock-remove'))
+  assert.ok(has(args({ sponsor: true }, { url: 'https://music.youtube.com/watch?v=a' }), '--sponsorblock-remove'))
+  assert.ok(!has(args({ sponsor: true }, { url: 'https://notyoutube.com/x' }), '--sponsorblock-remove'))
+  assert.ok(isYouTubeUrl('https://www.youtube.com/@x') && !isYouTubeUrl('nope'))
+})
+
+test('cut args', () => {
+  const a = args({ from: '0:05', to: '0:10' })
+  assert.equal(val(a, '--download-sections'), '*0:05-0:10'); assert.ok(has(a, '--force-keyframes-at-cuts'))
+  assert.equal(val(args({ from: '1:00' }), '--download-sections'), '*1:00-inf')
+  assert.ok(!has(args(), '--download-sections') && !has(args(), '--force-keyframes-at-cuts'))
+  assert.ok(!has(args({ from: 'bad', to: '1:00' }), '--download-sections'), 'invalid cut is never passed on')
+})
+
+test('siteFolderName', () => {
+  const cases = [
+    ['https://www.youtube.com/watch?v=x', 'YouTube'], ['https://youtu.be/abc', 'YouTube'], ['https://m.youtube.com/watch?v=x', 'YouTube'],
+    ['https://fb.watch/abc/', 'Facebook'], ['https://www.facebook.com/x/videos/1', 'Facebook'],
+    ['https://www.instagram.com/reels/abc/', 'Instagram'], ['https://www.tiktok.com/@a/video/1', 'TikTok'],
+    ['https://x.com/a/status/1', 'X'], ['https://twitter.com/a/status/1', 'X'],
+    ['https://vimeo.com/1', 'Vimeo'], ['https://www.dailymotion.com/video/x1', 'Dailymotion'],
+    ['https://www.reddit.com/r/a/', 'Reddit'], ['https://www.twitch.tv/a', 'Twitch'], ['https://soundcloud.com/a/b', 'SoundCloud'],
+    ['https://www.ted.com/talks/x', 'Ted'], ['https://news.example.co/x', 'Example'],
+    ['not a url', 'Other'], ['', 'Other']
+  ]
+  for (const [u, n] of cases) assert.equal(siteFolderName(u), n, u)
+})
+
+test('output paths use the site folder', () => {
+  const o = (url, p) => val(args({}, { url, ...(p ? { playlist: p } : {}) }), '-o')
+  assert.equal(o('https://youtu.be/abc'), '/tmp/o/YouTube/%(title)s.%(ext)s')
+  assert.equal(o('https://m.youtube.com/watch?v=x'), '/tmp/o/YouTube/%(title)s.%(ext)s')
+  assert.equal(o('https://fb.watch/abc/'), '/tmp/o/Facebook/%(title)s.%(ext)s')
+  assert.equal(o('https://www.instagram.com/reels/abc/'), '/tmp/o/Instagram/%(title)s.%(ext)s')
+  assert.equal(o('https://www.ted.com/talks/x'), '/tmp/o/Ted/%(title)s.%(ext)s')
+  assert.equal(o('not a url'), '/tmp/o/Other/%(title)s.%(ext)s')
+  assert.equal(o('https://www.ted.com/playlists/1', { title: 'Best of', indexes: [1] }), '/tmp/o/Ted/Best of/%(playlist_index)03d - %(title)s.%(ext)s')
+  assert.equal(val(buildArgs({ ...base, folder: '/tmp/o///', options: opts() }), '-o'), '/tmp/o/YouTube/%(title)s.%(ext)s')
+})
+
+test('playlist args', () => {
+  const a = args({}, { playlist: { title: 'My: Mix/Vol 2', indexes: [5, 2, 2, 9] } })
+  assert.ok(!has(a, '--no-playlist')); assert.ok(has(a, '--yes-playlist')); assert.ok(has(a, '--ignore-errors'))
+  assert.equal(val(a, '--playlist-items'), '2,5,9')
+  assert.equal(val(a, '-o'), '/tmp/o/YouTube/My Mix Vol 2/%(playlist_index)03d - %(title)s.%(ext)s')
+  assert.equal(val(args({}, { playlist: { title: '100% Hits', indexes: [1] } }), '-o'), '/tmp/o/YouTube/100%% Hits/%(playlist_index)03d - %(title)s.%(ext)s')
+  const all = args({ quality: 'audio', audioFormat: 'm4a', extras: true, from: '0:01', to: '0:09' }, { playlist: { title: 'P', indexes: [1, 2] } })
+  assert.ok(has(all, '--ignore-errors') && has(all, '-x') && has(all, '--download-sections'))
+  assert.ok(has(args({}, { resume: true }), '--continue') && !has(args(), '--continue'))
+  assert.ok(args({}, { nodePath: '/n/node', jsRuntimeSupported: true }).join(' ').includes('--js-runtimes node:/n/node'))
+  assert.ok(!args({}, { nodePath: '/n/node', jsRuntimeSupported: false }).includes('--js-runtimes'))
+})
+
+test('folder names', () => {
+  assert.equal(safeFolderName('a/b\\c:d*e?f"g<h>i|j'), 'a b c d e f g h i j')
+  assert.equal(safeFolderName('...hidden.. '), 'hidden')
+  assert.ok(!safeFolderName('../../etc').includes('/') && !safeFolderName('..').startsWith('.'))
+  assert.equal(safeFolderName(''), 'Playlist'); assert.equal(safeFolderName('///'), 'Playlist')
+  assert.equal(safeFolderName('x'.repeat(200)).length, 80)
+})
+
+test('options normalizing', () => {
+  assert.deepEqual(normalizeOptions(undefined), DEFAULT_OPTIONS)
+  assert.deepEqual(normalizeOptions({ quality: 'nope', videoFormat: 'avi', subs: 5, sponsor: 'yes' }), DEFAULT_OPTIONS)
+  assert.equal(normalizeOptions({ quality: '4k', videoFormat: 'mkv', audioFormat: 'flac', subs: 'embed', extras: true }).audioFormat, 'flac')
+  assert.equal(normalizeOptions({ from: ' 0:05 ' }).from, '0:05')
+  assert.equal(normalizeOptions({ quality: '1080' }).quality, '1080')
+})
+
+test('probe args and parsing', () => {
+  const a = buildProbeArgs('https://x.y/p')
+  assert.ok(has(a, '--flat-playlist') && has(a, '-J')); assert.equal(a.at(-1), 'https://x.y/p'); assert.equal(a.at(-2), '--')
+  const v = parseProbe({ _type: 'video', title: 'T', thumbnail: 'https://t', extractor_key: 'Dailymotion', webpage_url_domain: 'dailymotion.com' }, 'https://x')
+  assert.deepEqual(v, { kind: 'video', title: 'T', thumbnail: 'https://t', site: 'Dailymotion', domain: 'dailymotion.com' })
+  const p = parseProbe({ _type: 'playlist', title: 'List', extractor_key: 'YoutubeTab', webpage_url_domain: 'youtube.com', thumbnails: [{ url: 'https://p' }],
+    entries: [{ id: 'a', title: 'A', duration: 61, thumbnails: [{ url: 'https://a1' }, { url: 'https://a2' }] }, null, { id: 'c', title: null, duration: null }] }, 'https://www.youtube.com/playlist?list=1')
+  assert.equal(p.kind, 'playlist'); assert.equal(p.site, 'Youtube'); assert.equal(p.domain, 'youtube.com'); assert.equal(p.thumbnail, 'https://p')
+  assert.deepEqual(p.items.map((i) => i.index), [1, 3]); assert.equal(p.items[0].thumbnail, 'https://a2'); assert.equal(p.items[1].title, 'c')
+  const ch = parseProbe({ _type: 'playlist', title: 'Chan', entries: [{ _type: 'playlist', title: 'Videos', entries: [{ id: '1', title: 'One' }, { id: '2', title: 'Two' }] }] }, 'https://www.youtube.com/@x')
+  assert.equal(ch.items.length, 2); assert.equal(ch.domain, 'youtube.com')
+  assert.equal(formatDuration(61), '1:01'); assert.equal(formatDuration(3725), '1:02:05'); assert.equal(formatDuration(null), '')
+})
+
+test('queue', () => {
+  assert.deepEqual(pickToStart(['waiting', 'waiting', 'waiting', 'waiting'], 3), [0, 1, 2])
+  assert.deepEqual(pickToStart(['running', 'running', 'running', 'waiting'], 3), [])
+  assert.deepEqual(pickToStart(['done', 'running', 'waiting', 'paused', 'waiting'], 2), [2])
+  assert.deepEqual(pickToStart([], 3), [])
+  assert.equal(clampParallel(undefined), 3); assert.equal(clampParallel(0), 1); assert.equal(clampParallel(99), 10); assert.equal(clampParallel(4.4), 4)
+})
+
+// ---------------- part 2 ----------------
+test('cookies arg', () => {
+  assert.deepEqual(cookiesArgs('off'), []); assert.deepEqual(cookiesArgs(undefined), [])
+  for (const b of ['safari', 'chrome', 'firefox', 'brave', 'edge']) assert.deepEqual(cookiesArgs(b), ['--cookies-from-browser', b])
+  assert.deepEqual(cookiesArgs('opera; rm -rf'), [], 'unknown browser is ignored')
+  assert.equal(normalizeBrowser('nope'), 'off')
+  const a = args({}, { browser: 'safari' })
+  assert.equal(val(a, '--cookies-from-browser'), 'safari')
+  assert.ok(!has(args(), '--cookies-from-browser') && !has(args({}, { browser: 'off' }), '--cookies-from-browser'))
+  assert.equal(val(buildProbeArgs('https://x.y/p', undefined, false, 'chrome'), '--cookies-from-browser'), 'chrome', 'sign-in also used when probing')
+  assert.ok(!has(buildProbeArgs('https://x.y/p'), '--cookies-from-browser'))
+  assert.equal(buildProbeArgs('https://x.y/p', undefined, false, 'chrome').at(-1), 'https://x.y/p')
+})
+
+test('cookie failures map to plain messages', () => {
+  const sf = cookieProblem("ERROR: PermissionError: [Errno 1] Operation not permitted: '/Users/a/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies'", 'safari')
+  assert.match(sf.message, /Safari needs Full Disk Access/); assert.match(sf.message, /Privacy and Security/); assert.equal(sf.fix, 'fulldisk')
+  assert.equal(errorFix('Operation not permitted Cookies.binarycookies', 'safari'), 'fulldisk')
+  assert.match(friendlyError('ERROR: could not find chrome cookies database in "/x"', 'chrome'), /Could not find Chrome/)
+  assert.match(friendlyError('ERROR: failed to decrypt keychain', 'chrome'), /Keychain/)
+  assert.equal(cookieProblem('Operation not permitted', 'off'), null)
+  assert.equal(cookieProblem('Operation not permitted', undefined), null)
+  assert.equal(errorFix('ERROR: Video unavailable', 'safari'), '')
+  assert.match(friendlyError('ERROR: Sign in to confirm', 'firefox'), /signed in on Firefox/)
+  for (const m of [sf.message, friendlyError('ERROR: could not find brave cookies database in "/Users/a/b"', 'brave')]) assert.ok(!/ERROR|Traceback|\/Users/.test(m), m)
+})
+
+test('speed limit arg', () => {
+  assert.deepEqual(speedArgs(0), []); assert.deepEqual(speedArgs(undefined), [])
+  assert.deepEqual(speedArgs(1), ['--limit-rate', '1M']); assert.deepEqual(speedArgs(50), ['--limit-rate', '50M'])
+  assert.deepEqual(speedArgs(7), [], 'only the listed speeds')
+  assert.equal(normalizeSpeed('5'), 0); assert.equal(normalizeSpeed(10), 10)
+  assert.equal(val(args({}, { speedLimit: 5 }), '--limit-rate'), '5M')
+  assert.ok(!has(args(), '--limit-rate'))
+})
+
+test('live args', () => {
+  const yt = 'https://www.youtube.com/watch?v=x'
+  assert.deepEqual(liveArgs(yt, false, false), [])
+  assert.deepEqual(liveArgs(yt, true, false), ['--live-from-start'])
+  assert.deepEqual(liveArgs('https://twitch.tv/x', true, false), [], 'from start is YouTube only')
+  assert.deepEqual(liveArgs(yt, false, true), ['--wait-for-video', '60'])
+  assert.deepEqual(liveArgs('https://twitch.tv/x', false, true), ['--wait-for-video', '60'])
+  assert.ok(has(args({ liveFromStart: true }, { live: {} }), '--live-from-start'))
+  assert.ok(!has(args({ liveFromStart: true }), '--live-from-start'), 'only for live jobs')
+  assert.equal(val(args({}, { live: { wait: true } }), '--wait-for-video'), '60')
+  assert.equal(normalizeOptions({ liveFromStart: true }).liveFromStart, true); assert.equal(normalizeOptions({ liveFromStart: 'yes' }).liveFromStart, false)
+  assert.equal(liveKind({ is_live: true }), 'live'); assert.equal(liveKind({ live_status: 'is_live' }), 'live')
+  assert.equal(liveKind({ is_upcoming: true }), 'upcoming'); assert.equal(liveKind({ live_status: 'is_upcoming' }), 'upcoming')
+  assert.equal(liveKind({ live_status: 'not_live' }), ''); assert.equal(liveKind({}), '')
+  assert.equal(parseProbe({ title: 'T', is_live: true }, 'https://x').live, 'live')
+  assert.equal(parseProbe({ title: 'T', live_status: 'is_upcoming' }, 'https://x').live, 'upcoming')
+  assert.equal('live' in parseProbe({ title: 'T' }, 'https://x'), false)
+  assert.equal(formatElapsed(15), '0:15'); assert.equal(formatElapsed(3725), '1:02:05'); assert.equal(formatBytes(0), '0 MB'); assert.equal(formatBytes(2_500_000), '2.5 MB')
+  assert.equal(qualityLabel({ quality: '720', videoFormat: 'mp4', audioFormat: 'mp3' }), '720p MP4'); assert.equal(qualityLabel({ quality: 'audio', videoFormat: 'mp4', audioFormat: 'flac' }), 'Audio FLAC')
+  assert.equal(clampParallel(9, 3, 5), 5); assert.equal(clampParallel(0, 3, 5), 1)
+})
+
+const entry = (i, p = {}) => ({ id: `id${i}`, title: `Title ${i}`, url: `https://www.youtube.com/watch?v=${i}`, site: 'Youtube', domain: 'youtube.com', thumbnail: '', path: `/d/${i}.mp4`, size: i, date: i, quality: '720p MP4', status: 'done', ...p })
+test('history store', () => {
+  let l = []
+  for (let i = 1; i <= 5; i++) l = addEntry(l, entry(i))
+  assert.deepEqual(l.map((e) => e.id), ['id5', 'id4', 'id3', 'id2', 'id1'], 'newest first')
+  assert.equal(addEntry(l, entry(3, { title: 'Again' })).length, 5, 'same id replaces')
+  assert.equal(addEntry(l, entry(1), 3).length, 3, 'cap applies'); assert.equal(addEntry(l, entry(9), 3)[0].id, 'id9')
+  assert.deepEqual(addEntry(l, entry(9), 3).map((e) => e.id), ['id9', 'id5', 'id4'], 'oldest dropped')
+  let big = []
+  for (let i = 0; i < HISTORY_CAP + 50; i++) big = addEntry(big, entry(i))
+  assert.equal(big.length, 2000); assert.equal(big[0].id, `id${HISTORY_CAP + 49}`)
+  assert.equal(searchHistory(l, 'title 3').length, 1); assert.equal(searchHistory(l, 'YOUTUBE').length, 5); assert.equal(searchHistory(l, 'v=2').length, 1)
+  assert.equal(searchHistory(l, 'nothing here').length, 0); assert.equal(searchHistory(l, '  ').length, 5)
+  assert.deepEqual(removeEntry(l, 'id3').map((e) => e.id), ['id5', 'id4', 'id2', 'id1'])
+  assert.equal(parseHistory('not json').length, 0); assert.equal(parseHistory('{"a":1}').length, 0)
+  assert.equal(parseHistory(JSON.stringify([entry(1), { nope: 1 }, null, 5])).length, 1)
+  assert.equal(parseHistory(JSON.stringify([entry(1, { status: 'weird' })]))[0].status, 'done')
+})
+
+test('history file is written atomically', () => {
+  const d = mkdtempSync(join(tmpdir(), 'vd-hist-'))
+  try {
+    const f = join(d, 'history.json')
+    assert.deepEqual(loadHistory(f), [])
+    writeJsonAtomic(f, [entry(1), entry(2)])
+    assert.deepEqual(readdirSync(d), ['history.json'], 'no temp file left behind')
+    assert.equal(loadHistory(f).length, 2)
+    writeJsonAtomic(f, [entry(7)])
+    assert.deepEqual(loadHistory(f).map((e) => e.id), ['id7']); assert.deepEqual(readdirSync(d), ['history.json'])
+    // a failed write keeps the old file and leaves no temp file
+    assert.throws(() => writeJsonAtomic(join(d, 'missing-dir', 'x.json'), []))
+    assert.deepEqual(readdirSync(d), ['history.json']); assert.equal(loadHistory(f).length, 1)
+    writeFileSync(f, '{broken'); assert.deepEqual(loadHistory(f), [], 'a broken file reads as empty')
+  } finally { rmSync(d, { recursive: true, force: true }) }
+})
+
+test('clipboard link detection', () => {
+  assert.equal(findLink('https://youtu.be/abc'), 'https://youtu.be/abc'); assert.equal(findLink('  http://a.b/c?d=1 \n'), 'http://a.b/c?d=1')
+  for (const bad of ['', 'hello', 'ftp://a.b/c', 'file:///etc/passwd', 'javascript:alert(1)', 'see https://a.b/c now', 'https://a.b/c\nhttps://d.e', 'www.youtube.com/x', 5, null, undefined, 'https://' + 'a'.repeat(3000)])
+    assert.equal(findLink(bad), null, String(bad).slice(0, 30))
+  assert.equal(domainOf('https://www.youtube.com/watch?v=1'), 'youtube.com'); assert.equal(domainOf('nope'), '')
+  const L = 'https://youtu.be/abc'
+  const o = (p) => shouldOfferLink({ enabled: true, clipboard: L, inList: [], dismissed: [], field: '', ...p })
+  assert.equal(o(), L); assert.equal(o({ enabled: false }), null)
+  assert.equal(o({ inList: [L] }), null, 'already in the list'); assert.equal(o({ dismissed: new Set([L]) }), null, 'dismissed')
+  assert.equal(o({ field: ` ${L} ` }), null, 'already in the field'); assert.equal(o({ clipboard: 'some text' }), null)
+  assert.equal(o({ inList: ['https://other'], dismissed: ['https://x'] }), L)
+})
+
+test('dropped links, .webloc and .url files', () => {
+  const plist = '<?xml version="1.0"?><plist version="1.0"><dict><key>URL</key><string>https://www.youtube.com/watch?v=a&amp;t=5</string></dict></plist>'
+  assert.equal(parseWebloc(plist), 'https://www.youtube.com/watch?v=a&t=5'); assert.equal(parseWebloc('<key>URL</key><string>javascript:1</string>'), null); assert.equal(parseWebloc('x'), null)
+  assert.equal(parseUrlFile('[InternetShortcut]\r\nURL=https://a.b/c\r\n'), 'https://a.b/c'); assert.equal(parseUrlFile('[InternetShortcut]'), null)
+  assert.equal(linkFromDrop({ uriList: '# comment\r\nhttps://a.b/1\r\nhttps://a.b/2' }), 'https://a.b/1')
+  assert.equal(linkFromDrop({ text: 'https://a.b/t' }), 'https://a.b/t'); assert.equal(linkFromDrop({ text: 'just words' }), null)
+  assert.equal(linkFromDrop({ fileName: 'Clip.webloc', fileText: plist }), 'https://www.youtube.com/watch?v=a&t=5')
+  assert.equal(linkFromDrop({ fileName: 'x.url', fileText: 'URL=https://a.b/u' }), 'https://a.b/u')
+  assert.equal(linkFromDrop({ fileName: 'x.txt', fileText: 'nothing' }), null)
+  assert.equal(linkFromDrop({ uriList: 'file:///Users/a/x.mp4' }), null)
+})
+
+test('update checksum verification', () => {
+  const data = new TextEncoder().encode('pretend this is yt-dlp_macos')
+  const good = sha256(data)
+  assert.equal(good.length, 64)
+  const sums = `${'0'.repeat(64)}  yt-dlp\n${good}  yt-dlp_macos\n${'f'.repeat(64)} *yt-dlp.exe\n`
+  assert.equal(parseSums(sums).get('yt-dlp_macos'), good); assert.equal(parseSums(sums).get('yt-dlp.exe'), 'f'.repeat(64))
+  assert.equal(verifyChecksum(data, sums, 'yt-dlp_macos'), true, 'good hash')
+  assert.equal(verifyChecksum(new TextEncoder().encode('tampered'), sums, 'yt-dlp_macos'), false, 'bad hash')
+  assert.equal(verifyChecksum(data, sums, 'yt-dlp_linux'), false, 'name not in file')
+  assert.equal(verifyChecksum(data, '', 'yt-dlp_macos'), false, 'empty sums file')
+  assert.equal(verifyChecksum(data, `${good.toUpperCase()}  yt-dlp_macos`, 'yt-dlp_macos'), true, 'upper case hash is fine')
+  assert.equal(verifyChecksum(data, `${good.slice(0, 63)}  yt-dlp_macos`, 'yt-dlp_macos'), false, 'short hash line is ignored')
+})
+
+test('update release assets, timing and idle rule', () => {
+  const base = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/'
+  const rel = { tag_name: '2026.12.06', assets: [{ name: 'yt-dlp_macos', browser_download_url: base + 'yt-dlp_macos' }, { name: 'SHA2-256SUMS', browser_download_url: base + 'SHA2-256SUMS' }] }
+  assert.deepEqual(pickAssets(rel), { tag: '2026.12.06', binUrl: base + 'yt-dlp_macos', sumsUrl: base + 'SHA2-256SUMS' })
+  assert.equal(pickAssets({ ...rel, assets: [rel.assets[0]] }), null, 'needs the sums file')
+  assert.equal(pickAssets({ ...rel, assets: [{ ...rel.assets[0], browser_download_url: 'https://evil.example/yt-dlp_macos' }, rel.assets[1]] }), null, 'only official GitHub urls')
+  assert.equal(pickAssets({ ...rel, assets: [{ ...rel.assets[0], browser_download_url: 'https://github.com/other/repo/releases/download/1/yt-dlp_macos' }, rel.assets[1]] }), null)
+  assert.equal(pickAssets(null), null); assert.equal(pickAssets({ tag_name: '', assets: rel.assets }), null)
+  assert.ok(sameVersion('2026.12.06', '2026.12.06') && !sameVersion('2026.11.01', '2026.12.06') && !sameVersion('', '2026.12.06'))
+  const now = 10 * DAY
+  assert.equal(shouldAutoCheck({ now, last: 0, auto: false, hasAppTool: false }), true, 'first run')
+  assert.equal(shouldAutoCheck({ now, last: now - 1000, auto: true, hasAppTool: true }), false, 'checked just now')
+  assert.equal(shouldAutoCheck({ now, last: now - DAY - 1, auto: true, hasAppTool: true }), true, 'a day passed')
+  assert.equal(shouldAutoCheck({ now, last: 0, auto: false, hasAppTool: true }), false, 'auto off')
+  assert.equal(canInstallNow(['done', 'paused', 'error']), true); assert.equal(canInstallNow([]), true)
+  assert.equal(canInstallNow(['done', 'running']), false); assert.equal(canInstallNow(['waiting']), false)
+})
+
+test('tool selection order', async () => {
+  const c = toolCandidates('/ud')
+  assert.deepEqual(c.map((x) => x.path), ['/ud/bin/yt-dlp', '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp'])
+  const all = () => true, v = (p) => `v:${p}`
+  assert.equal((await selectTool(c, all, v)).path, '/ud/bin/yt-dlp'); assert.equal((await selectTool(c, all, v)).source, 'app')
+  assert.equal((await selectTool(c, (p) => !p.startsWith('/ud'), v)).path, '/opt/homebrew/bin/yt-dlp', 'app copy missing')
+  assert.equal((await selectTool(c, all, (p) => (p.startsWith('/ud') ? null : '1.0'))).path, '/opt/homebrew/bin/yt-dlp', 'app copy does not run')
+  assert.equal((await selectTool(c, (p) => p === '/usr/local/bin/yt-dlp', v)).path, '/usr/local/bin/yt-dlp')
+  assert.equal((await selectTool(c, (p) => p === '/usr/local/bin/yt-dlp', v)).source, 'system')
+  assert.equal(await selectTool(c, () => false, v), null); assert.equal(await selectTool(c, all, () => null), null)
+  assert.equal((await selectTool(c, all, async (p) => (p.startsWith('/ud') ? '2026.12.06' : null))).version, '2026.12.06', 'async check')
+})

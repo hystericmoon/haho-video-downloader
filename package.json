@@ -1,0 +1,32 @@
+{
+  "name": "video-downloader",
+  "version": "1.0.0",
+  "description": "Personal video downloader",
+  "main": "out/main/index.js",
+  "author": "me",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "package": "electron-vite build && electron-builder --mac dir --arm64 --config electron-builder.json && rm -rf \"dist/Haho Video Downloader.app\" && mv \"dist/mac-arm64/Haho Video Downloader.app\" dist/ && rm -rf dist/mac-arm64",
+    "test:e2e": "electron-vite build && node scripts/e2e.mjs",
+    "test:parser": "node --experimental-strip-types --no-warnings scripts/test-parser.mjs"
+  },
+  "dependencies": {
+    "motion": "^15.0.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "playwright": "^1.66.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
