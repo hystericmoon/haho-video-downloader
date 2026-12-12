@@ -1,12 +1,12 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { join, basename, dirname, isAbsolute } from 'node:path'
+import { join, basename, dirname, extname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
 import { buildArgs, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, validateCut } from './args'
 import { buildProbeArgs, parseProbe } from './playlist'
-import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
+import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, salvagePlan, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
 import { clampParallel, pickToStart } from './queue'
 import { qualityLabel } from './format'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
@@ -208,6 +208,31 @@ function cleanPartials(folder: string, filename: string) {
   } catch { /* ignore */ }
 }
 
+// Windows only. Copy the partial files of a hard-stopped live job into the final file with ffmpeg. Returns the path, or '' on failure.
+async function salvageRecording(j: Job, ffmpeg: string): Promise<string> {
+  if (!j.filename) return ''
+  const dir = isAbsolute(j.filename) ? dirname(j.filename) : j.folder
+  const container = (j.options.quality === 'audio' ? j.options.audioFormat : j.options.videoFormat) || extname(j.filename).slice(1)
+  let names: string[] = []
+  try { names = readdirSync(dir) } catch { return '' }
+  const sizes: Record<string, number> = {}
+  for (const n of names) sizes[n] = sizeOf(join(dir, n))
+  const plan = salvagePlan(names, sizes, j.filename, container, process.platform)
+  if (!plan) return ''
+  const out = join(dir, plan.finalName)
+  let ok = ''
+  for (const a of plan.attempts) {
+    // Inputs are names; run in the folder so the arguments stay short.
+    const done = await new Promise<boolean>((res) => {
+      execFile(ffmpeg, a, { cwd: dir, windowsHide: true, timeout: 120000 }, (err) => res(!err))
+    })
+    if (done && sizeOf(out) > 0) { ok = out; break }
+    rmSync(out, { force: true })
+  }
+  if (ok) for (const f of plan.junk) rmSync(join(dir, f), { force: true })
+  return ok
+}
+
 function pump() {
   const list = [...jobs.values()]
   if (updatePending && canInstallNow(list.map((j) => j.state))) { runUpdate(); return }
@@ -304,6 +329,16 @@ function runJob(j: Job) {
       // Recording was stopped on purpose: keep the file if there is one.
       const f = filePath && existsSync(filePath) ? filePath : findFinished(j.filename)
       if (f) { j.path = f; j.size = sizeOf(f); endJob(j, 'done', { path: f, speed: '', eta: '', bytes: j.size }) }
+      else if (isWin(process.platform)) {
+        // Hard stop on Windows: try to turn the .part file(s) into a playable file.
+        j.stopping = null
+        void salvageRecording(j, ffmpeg).then((sv) => {
+          if (sv) { j.path = sv; j.size = sizeOf(sv); endJob(j, 'done', { path: sv, speed: '', eta: '', bytes: j.size }) }
+          else { cleanPartials(j.folder, j.filename); endJob(j, 'error', { message: 'The recording was empty, so nothing was saved.', speed: '', eta: '' }) }
+          pump()
+        })
+        return
+      }
       else { cleanPartials(j.folder, j.filename); endJob(j, 'error', { message: 'The recording was empty, so nothing was saved.', speed: '', eta: '' }) }
     } else if (pl) {
       finishPlaylist(j, code ?? 1, errAll, st.browser)

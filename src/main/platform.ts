@@ -64,3 +64,52 @@ export function missingToolsMessage(platform: Platform = process.platform): stri
     : 'yt-dlp or ffmpeg is missing. Install them with Homebrew.'
 }
 
+
+// ---- Windows: save a live recording after a hard stop ----
+// taskkill /F cannot let yt-dlp finish the file, so what is left is the .part file(s). ffmpeg can copy them into the final file.
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const baseOf = (p: string) => p.split(/[\\/]/).pop() ?? p
+const stemOf = (filename: string) => baseOf(filename).replace(/\.[^.]+$/, '')
+
+export type SalvagePlan = {
+  finalName: string      // file name yt-dlp would have made, with the job container
+  inputs: string[]       // media part files (names), largest first
+  attempts: string[][]   // ffmpeg arguments to try in order, with file names (run ffmpeg inside the folder)
+  junk: string[]         // every partial file of this job (names), to delete afterwards
+}
+
+// A partial file that belongs to exactly this job: "<stem>.<ext>.part", "<stem>.f137.mp4.part", ".part-Frag12", ".ytdl", ".temp.mp4".
+export function isJobPartial(name: string, filename: string): boolean {
+  const stem = stemOf(filename)
+  if (!stem) return false
+  return new RegExp(`^${escRe(stem)}(\\.f[\\w-]+)?\\.\\w+(\\.part(-Frag\\d+)?|\\.ytdl|\\.temp)$|^${escRe(stem)}\\.temp\\.\\w+$`).test(name)
+}
+const isMediaPart = (name: string) => /\.part$/.test(name)
+
+export function salvageFinalName(filename: string, container: string): string {
+  return `${stemOf(filename)}.${container}`
+}
+
+// Names are in "files"; sizes are looked up in "sizes" (name -> bytes). Returns null on Mac and Linux (they stop gently).
+export function salvagePlan(
+  files: string[], sizes: Record<string, number>, filename: string, container: string, platform: Platform = process.platform
+): SalvagePlan | null {
+  if (!isWin(platform) || !filename) return null
+  const junk = files.filter((f) => isJobPartial(f, filename))
+  const media = junk.filter((f) => isMediaPart(f) && (sizes[f] ?? 0) > 0).sort((a, b) => (sizes[b] ?? 0) - (sizes[a] ?? 0) || a.localeCompare(b))
+  if (media.length === 0) return null
+  const finalName = salvageFinalName(filename, container)
+  const attempts: string[][] = []
+  // A video part and an audio part (".f137" and ".f140"): copy every stream of every part into one file.
+  if (media.length > 1) attempts.push(salvageArgs(media, finalName, true))
+  // Fallback, and the normal case with one part: the largest single part.
+  attempts.push(salvageArgs([media[0]], finalName, false))
+  return { finalName, inputs: media, attempts, junk }
+}
+export function salvageArgs(inputs: string[], out: string, mapAll: boolean): string[] {
+  const a = ['-hide_banner', '-y']
+  for (const i of inputs) a.push('-i', i)
+  if (mapAll) inputs.forEach((_, k) => a.push('-map', String(k)))
+  a.push('-c', 'copy', out)
+  return a
+}

@@ -5,7 +5,7 @@ import { pickToStart, clampParallel } from '../src/main/queue.ts'
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
 import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
 import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
-import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, spawnOptions, jsRuntime, runtimeEnv, missingToolsMessage, browserOptions, effectiveBrowser, revealLabel, WIN_BROWSER_HINT } from '../src/main/platform.ts'
+import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, salvagePlan, salvageArgs, salvageFinalName, isJobPartial, spawnOptions, jsRuntime, runtimeEnv, missingToolsMessage, browserOptions, effectiveBrowser, revealLabel, WIN_BROWSER_HINT } from '../src/main/platform.ts'
 import { avoidReserved } from '../src/main/args.ts'
 import { formatElapsed, formatBytes, qualityLabel } from '../src/main/format.ts'
 import { liveKind } from '../src/main/playlist.ts'
@@ -453,4 +453,32 @@ test('platform: Windows reserved folder names', () => {
 test('output path accepts a Windows folder', () => {
   const a = buildArgs({ url: 'https://vimeo.com/1', options: DEFAULT_OPTIONS, folder: 'C:\\Users\\a\\Downloads\\', ffmpeg: 'C:\\f.exe' })
   assert.equal(a[a.indexOf('-o') + 1], 'C:\\Users\\a\\Downloads/Vimeo/%(title)s.%(ext)s')
+})
+
+test('salvage after a hard stop (Windows only)', () => {
+  const fn = 'C:\\Rec\\YouTube\\Live show.mp4'
+  const files = ['Live show.mp4.part', 'Live show.mp4.ytdl', 'Live show.f299.mp4.part', 'Live show.f140.mp4.part-Frag3', 'Live show 2.mp4.part', 'Other.mp4.part', 'Live show.mp4', 'Live show.temp.mp4']
+  const sizes = { 'Live show.mp4.part': 500, 'Live show.f299.mp4.part': 900, 'Live show.mp4.ytdl': 10, 'Live show.f140.mp4.part-Frag3': 5, 'Live show 2.mp4.part': 99999, 'Other.mp4.part': 99999, 'Live show.mp4': 1, 'Live show.temp.mp4': 7 }
+  // Mac and Linux: no plan, nothing changes.
+  assert.equal(salvagePlan(files, sizes, fn, 'mp4', 'darwin'), null)
+  assert.equal(salvagePlan(files, sizes, fn, 'mp4', 'linux'), null)
+  const p = salvagePlan(files, sizes, fn, 'mp4', 'win32')
+  assert.equal(p.finalName, 'Live show.mp4')
+  assert.deepEqual(p.inputs, ['Live show.f299.mp4.part', 'Live show.mp4.part'])
+  assert.deepEqual([...p.junk].sort(), ['Live show.f140.mp4.part-Frag3', 'Live show.f299.mp4.part', 'Live show.mp4.part', 'Live show.mp4.ytdl', 'Live show.temp.mp4'].sort())
+  assert.ok(!p.junk.includes('Live show 2.mp4.part') && !p.junk.includes('Other.mp4.part') && !p.junk.includes('Live show.mp4'))
+  // Two parts: first try all streams together, then the largest single part.
+  assert.equal(p.attempts.length, 2)
+  assert.deepEqual(p.attempts[0], ['-hide_banner', '-y', '-i', 'Live show.f299.mp4.part', '-i', 'Live show.mp4.part', '-map', '0', '-map', '1', '-c', 'copy', 'Live show.mp4'])
+  assert.deepEqual(p.attempts[1], ['-hide_banner', '-y', '-i', 'Live show.f299.mp4.part', '-c', 'copy', 'Live show.mp4'])
+  // One part: one attempt. Container decides the final extension.
+  const one = salvagePlan(['a.mp4.part'], { 'a.mp4.part': 3 }, 'a.mp4', 'mkv', 'win32')
+  assert.equal(one.finalName, 'a.mkv'); assert.equal(one.attempts.length, 1)
+  assert.deepEqual(salvageArgs(['x.part'], 'x.mp4', false), ['-hide_banner', '-y', '-i', 'x.part', '-c', 'copy', 'x.mp4'])
+  // Nothing to salvage: empty or missing parts.
+  assert.equal(salvagePlan(['a.mp4.part'], { 'a.mp4.part': 0 }, 'a.mp4', 'mp4', 'win32'), null)
+  assert.equal(salvagePlan([], {}, 'a.mp4', 'mp4', 'win32'), null)
+  assert.equal(salvagePlan(['a.mp4.part'], { 'a.mp4.part': 3 }, '', 'mp4', 'win32'), null)
+  assert.equal(salvageFinalName('/x/y/Name (1).webm', 'mp4'), 'Name (1).mp4')
+  assert.ok(isJobPartial('Odd [x](1).mp4.part', 'Odd [x](1).mp4') && !isJobPartial('Odd [x](1).mp4', 'Odd [x](1).mp4'))
 })
