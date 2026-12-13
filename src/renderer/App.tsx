@@ -4,7 +4,8 @@ import { DEFAULT_OPTIONS, validateCut } from '../main/args'
 import { domainOf, linkFromDrop, shouldOfferLink } from '../main/link'
 import { isHttpUrl } from '../main/parse'
 import { moveWithin, settleOrder } from '../main/queue'
-import { placeLabel } from '../main/format'
+import { formatBytes, placeLabel } from '../main/format'
+import { diskDecision } from '../main/alerts'
 import type { ControlAction, ItemAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
 import { Card, isMovable, JobCard } from './Cards'
 import { History } from './History'
@@ -23,7 +24,7 @@ const blank = (id: string, url: string): Card => ({
   live: '', bytes: 0, elapsed: 0, fix: '', items: [], enqueued: false, expanded: false
 })
 
-const DEFAULT_PREFS: Prefs = { maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true }
+const DEFAULT_PREFS: Prefs = { maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, notify: true }
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
 
 export default function App() {
@@ -42,6 +43,8 @@ export default function App() {
   const [sheet, setSheet] = useState<{ data: Playlist; url: string } | null>(null)
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [announce, setAnnounce] = useState('')
+  const [warn, setWarn] = useState<{ text: string; force: () => void; retry: () => void } | null>(null)
+  const [gone, setGone] = useState<Set<string>>(() => new Set())
   const previewRef = useRef<PreviewState | null>(null)
   previewRef.current = preview
   // The one probe of the link in the field. Download takes it over instead of probing again.
@@ -82,7 +85,7 @@ export default function App() {
   useEffect(() => {
     window.api.getSettings().then((s) => {
       setOptionsState(s.options); setFolder(s.folder)
-      setPrefs({ maxParallel: s.maxParallel, speedLimit: s.speedLimit, browser: s.browser, catchLinks: s.catchLinks, autoUpdate: s.autoUpdate })
+      setPrefs({ maxParallel: s.maxParallel, speedLimit: s.speedLimit, browser: s.browser, catchLinks: s.catchLinks, autoUpdate: s.autoUpdate, notify: s.notify })
     })
     window.api.getToolInfo().then(setTool)
     const off1 = window.api.onTool(setTool)
@@ -95,7 +98,12 @@ export default function App() {
         return { ...c, items: c.items.map((it) => (it.index === e.index ? { ...it, ...rest, ...(thumbnail && !it.thumbnail ? { thumbnail } : {}) } : it)) }
       }))
     })
-    return () => { off1(); off2() }
+    // A system notification was clicked: show that card.
+    const off3 = window.api.onFocusCard((id) => {
+      setTab('downloads'); setSettingsOpen(false)
+      setTimeout(() => (document.querySelector(`[data-card="${id}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: 'auto', block: 'center' }), 120)
+    })
+    return () => { off1(); off2(); off3() }
   }, [])
 
   const setOptions = (p: Partial<FileOptions>) => {
@@ -141,18 +149,33 @@ export default function App() {
     else patchCard(id, { state: 'error', message: res.error })
   }
 
+  // Estimated size of the video in the field, when the preview already knows it.
+  const sizeFor = (link: string): number | null => {
+    const k = previewRef.current
+    return k?.link === link && k.kind === 'ready' && k.data.kind === 'video' ? k.data.sizes[optionsRef.current.quality] ?? null : null
+  }
+  // Warns (and returns true) when the save folder's disk is too full. The user decides: Download anyway, or Change folder.
+  const lowDisk = async (needed: number | null, force: () => void, retry: () => void): Promise<boolean> => {
+    const d = diskDecision(await window.api.diskFree(), needed)
+    if (d.warn) setWarn({ text: d.message, force, retry })
+    return d.warn
+  }
+
   // Starts one link: adds a card and checks the link.
-  const startLink = (link: string) => {
+  const startLink = async (link: string, force = false) => {
     const cut = validateCut(optionsRef.current.from, optionsRef.current.to)
     if (!cut.ok) { setHint(cut.error); setSettingsOpen(true); return }
-    setHint('')
+    setHint(''); setWarn(null)
     const known = previewRef.current
     if (known?.link === link && known.kind === 'ready' && known.data.kind === 'playlist' && probeRef.current?.link === link) {
       probeRef.current = null
       setSheet({ data: known.data, url: link }); setUrl('')
       return
     }
+    if (!force && await lowDisk(sizeFor(link), () => { setWarn(null); startLink(link, true) }, () => { setWarn(null); startLink(link) })) return
     const id = crypto.randomUUID()
+    // After the disk check we are outside a click handler, so the list ref is updated by hand for begin().
+    cardsRef.current = [...cardsRef.current, blank(id, link)]
     setCards((l) => [...l, blank(id, link)])
     setUrl('')
     begin(id, link)
@@ -178,10 +201,7 @@ export default function App() {
     else patchCard(id, { state: 'error', message: res.error })
   }
 
-  const confirmPlaylist = async (items: PlaylistItem[]) => {
-    if (!sheet) return
-    const { data, url: link } = sheet
-    setSheet(null)
+  const launchPlaylist = async (data: Playlist, link: string, items: PlaylistItem[]) => {
     const id = crypto.randomUUID()
     const card: Card = {
       ...blank(id, link), kind: 'playlist', state: 'waiting', title: data.title, thumbnail: data.thumbnail, site: data.site, domain: data.domain, expanded: true,
@@ -192,6 +212,16 @@ export default function App() {
     const res = await window.api.enqueue({ id, url: link, options: optionsRef.current, playlist: { title: data.title, indexes: items.map((i) => i.index), ids: items.map((i) => i.id), urls: items.map((i) => i.url) } })
     if (res.ok) patchCard(id, { enqueued: true })
     else patchCard(id, { state: 'error', message: res.error })
+  }
+  const confirmPlaylist = (items: PlaylistItem[]) => {
+    if (!sheet) return
+    const { data, url: link } = sheet
+    setSheet(null); setWarn(null)
+    checkAndLaunch(data, link, items)
+  }
+  const checkAndLaunch = async (data: Playlist, link: string, items: PlaylistItem[]) => {
+    if (await lowDisk(null, () => { setWarn(null); launchPlaylist(data, link, items) }, () => { setWarn(null); checkAndLaunch(data, link, items) })) return
+    launchPlaylist(data, link, items)
   }
 
   // ---- reorder: drag with the handle, or Alt+Up / Alt+Down on a focused card ----
@@ -271,7 +301,9 @@ export default function App() {
       if (pid) { window.api.control(pid, 'cancel'); probeIds.current.delete(id) }
       window.api.control(id, 'remove'); setCards((l) => l.filter((c) => c.id !== id)) },
     toggle: (id: string) => setCards((l) => l.map((c) => (c.id === id ? { ...c, expanded: !c.expanded } : c))),
-    wait: waitAndRecord
+    wait: waitAndRecord,
+    play: async (key: string, path: string) => { if ((await window.api.openPath(path)) === 'missing') setGone((s) => new Set(s).add(key)) },
+    gone: (key: string) => gone.has(key)
   }
   const line = cards.filter((c) => c.enqueued && c.state === 'waiting').map((c) => c.id)
   // A new card is added at the bottom: scroll it into view.
@@ -287,13 +319,13 @@ export default function App() {
   const clearFinished = () => { finished.forEach((c) => window.api.control(c.id, 'remove')); setCards((l) => l.filter((c) => !finished.includes(c))) }
 
   const paste = async () => { try { setUrl((await navigator.clipboard.readText()).trim()); input.current?.focus() } catch { /* denied */ } }
-  const change = async () => { const f = await window.api.pickFolder(); if (f) setFolder(f) }
+  const change = async (): Promise<boolean> => { const f = await window.api.pickFolder(); if (f) setFolder(f); return !!f }
   const folderName = folder.split(/[\\/]/).filter(Boolean).pop() || folder
 
   const setPref = async (p: SettingsPatch) => {
     setPrefs((x) => ({ ...x, ...p } as Prefs))
     const n = await window.api.setSettings(p)
-    setPrefs({ maxParallel: n.maxParallel, speedLimit: n.speedLimit, browser: n.browser, catchLinks: n.catchLinks, autoUpdate: n.autoUpdate })
+    setPrefs({ maxParallel: n.maxParallel, speedLimit: n.speedLimit, browser: n.browser, catchLinks: n.catchLinks, autoUpdate: n.autoUpdate, notify: n.notify })
     if ('catchLinks' in p && !p.catchLinks) setChip(null)
   }
   const checkUpdate = async () => { setTool(await window.api.checkUpdate()) }
@@ -378,13 +410,22 @@ export default function App() {
         <main key="downloads">
           <h1 className="sr">Haho Video Downloader</h1>
           <div className="glass pill field">
-            <input ref={input} value={url} onChange={(e) => { setUrl(e.target.value); setHint('') }} placeholder="Paste a video or playlist link"
+            <input ref={input} value={url} onChange={(e) => { setUrl(e.target.value); setHint(''); setWarn(null) }} placeholder="Paste a video or playlist link"
               onKeyDown={(e) => e.key === 'Enter' && !(e.metaKey || e.ctrlKey) && start()} spellCheck={false} autoFocus aria-label="Video link" />
             <button className="paste" onClick={paste} aria-label="Paste from clipboard">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="8" y="3" width="8" height="4" rx="1" /><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2" /></svg>
             </button>
           </div>
           {hint && <div className="hint" role="status">{hint}</div>}
+          {warn && (
+            <div className="hint disk" role="alert">
+              <span>{warn.text}</span>
+              <span className="hint-acts">
+                <button className="pill-btn" onClick={warn.force}>Download anyway</button>
+                <button className="pill-btn" onClick={async () => { if (await change()) warn.retry() }}>Change folder</button>
+              </span>
+            </div>
+          )}
           <AnimatePresence initial={false}>
             {chip && (
               <motion.div key="chip" className="chip glass" role="status" initial={{ opacity: 0, y: -8, height: 0 }} animate={{ opacity: 1, y: 0, height: 'auto' }} exit={{ opacity: 0, y: -6, height: 0 }}

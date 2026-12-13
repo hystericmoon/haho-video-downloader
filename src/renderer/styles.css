@@ -40,6 +40,13 @@ main::-webkit-scrollbar { width: 0; }
 .paste:hover { background: rgba(255,255,255,.12); }
 .paste:active { transform: scale(.92); }
 .hint { margin: -6px 0 0 18px; font-size: 12px; color: #ffb4a8; }
+.hint.disk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-right: 4px; }
+.hint-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.playable { cursor: pointer; }
+.playable:focus-visible { outline: 2px solid rgba(157,180,255,.7); outline-offset: 2px; }
+.thumb.playable:hover img, .sub-thumb.playable:hover img { filter: brightness(1.15); }
+.title.playable:hover, .sub-t.playable:hover { text-decoration: underline; text-underline-offset: 2px; }
+.done-acts { display: inline-flex; align-items: center; gap: 8px; }
 
 .seg { display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); padding: 4px; position: relative; flex: none; }
 .seg button { position: relative; height: 34px; border-radius: 999px; color: rgba(255,255,255,.6); transition: color .2s; }

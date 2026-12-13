@@ -22,6 +22,8 @@ const api = {
   control: (id: string, action: ControlAction): Promise<void> => ipcRenderer.invoke('control', id, action),
   controlItem: (id: string, index: number, action: ItemAction): Promise<void> => ipcRenderer.invoke('controlItem', id, index, action),
   revealInFinder: (p: string): Promise<void> => ipcRenderer.invoke('revealInFinder', p),
+  openPath: (p: string): Promise<'ok' | 'missing' | 'refused' | 'error'> => ipcRenderer.invoke('openPath', p),
+  diskFree: (): Promise<number> => ipcRenderer.invoke('diskFree'),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('readClipboard'),
   copyText: (t: string): Promise<void> => ipcRenderer.invoke('copyText', t),
   openFullDisk: (): Promise<void> => ipcRenderer.invoke('openFullDisk'),
@@ -32,6 +34,7 @@ const api = {
   checkUpdate: (): Promise<ToolInfo> => ipcRenderer.invoke('checkUpdate'),
   onProgress: (cb: (e: ProgressEvent) => void) => sub('progress', cb),
   onTool: (cb: (t: ToolInfo) => void) => sub('tool', cb),
+  onFocusCard: (cb: (id: string) => void) => sub('focusCard', cb),
   onHistory: (cb: () => void) => sub('history', cb)
 }
 contextBridge.exposeInMainWorld('api', api)

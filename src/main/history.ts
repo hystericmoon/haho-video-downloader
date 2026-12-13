@@ -1,6 +1,7 @@
 // History store: pure list helpers plus a small atomic JSON writer (no Electron imports).
 import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import type { HistoryEntry } from './types.ts'
+import { fold } from './format.ts'
 
 export const HISTORY_CAP = 2000
 
@@ -14,9 +15,9 @@ export function removeEntry(list: HistoryEntry[], id: string): HistoryEntry[] {
 }
 
 export function searchHistory<T extends HistoryEntry>(list: T[], q: string): T[] {
-  const t = q.trim().toLowerCase()
+  const t = fold(q.trim())
   if (!t) return list
-  return list.filter((e) => [e.title, e.site, e.domain, e.url].some((f) => f.toLowerCase().includes(t)))
+  return list.filter((e) => [e.title, e.site, e.domain, e.url].some((f) => fold(f).includes(t)))
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')

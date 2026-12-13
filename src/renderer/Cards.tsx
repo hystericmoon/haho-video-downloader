@@ -1,14 +1,14 @@
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'motion/react'
 import { useRef, useState } from 'react'
-import { displaySpeed, formatBytes, formatElapsed, placeLabel } from '../main/format'
+import { dirOf, displaySpeed, formatBytes, formatElapsed, placeLabel } from '../main/format'
 import { formatSpeed, sortRows, summarize, summaryText } from '../main/queue'
 import type { BatchSummary } from '../main/queue'
 import type { ControlAction, ItemAction, ItemView, JobView } from './types'
-import { Badge, IChevron, IClose, IconBtn, IGrip, IPause, IPlay, IRetry, IStop } from './ui'
+import { Badge, IChevron, IClose, IconBtn, IGrip, IPause, IPlay, IRetry, IStop, playable } from './ui'
 import { revealLabel } from '../main/platform-ui'
 
 export interface Card extends JobView { enqueued: boolean; expanded: boolean }
-export interface CardActions { move: (id: string, delta: number) => void; dragStart: (id: string) => void; dragMove: (id: string, el: HTMLElement) => void; dragEnd: () => void; control: (id: string, a: ControlAction) => void; controlItem: (id: string, index: number, a: ItemAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void }
+export interface CardActions { move: (id: string, delta: number) => void; dragStart: (id: string) => void; dragMove: (id: string, el: HTMLElement) => void; dragEnd: () => void; control: (id: string, a: ControlAction) => void; controlItem: (id: string, index: number, a: ItemAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void; play: (key: string, path: string) => void; gone: (key: string) => boolean }
 
 const spring = { type: 'spring', stiffness: 420, damping: 34, mass: 0.8 } as const
 
@@ -89,8 +89,12 @@ function Status({ c, a, sum, place }: { c: Card; a: CardActions; sum: BatchSumma
     return <div className="row meta"><span>{left || 'Starting'}</span><Percent value={c.percent} /></div>
   }
   if (c.state === 'done') return (
-    <div className="row meta"><span className="ok"><Check /> Saved</span>
-      <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>{revealLabel(window.api.platform)}</button></div>
+    <div className="row meta">
+      {a.gone(c.id) ? <span className="gone">File moved or deleted</span> : <span className="ok"><Check /> Saved</span>}
+      <span className="done-acts">
+        {!a.gone(c.id) && c.path && <IconBtn tip="Play" onClick={() => a.play(c.id, c.path)}><IPlay /></IconBtn>}
+        <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>{revealLabel(window.api.platform)}</button>
+      </span></div>
   )
   if (c.state === 'cancelled') return <div className="meta">Cancelled</div>
   return (
@@ -109,7 +113,7 @@ function GroupStatus({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary
   return (
     <>
       <div className="row meta">
-        {c.state === 'done' ? <span className="ok sum"><Check /> {text}</span> : <span className="sum">{text}</span>}
+        {c.state === 'done' ? (a.gone(c.id) ? <span className="gone">File moved or deleted</span> : <span className="ok sum"><Check /> {text}</span>) : <span className="sum">{text}</span>}
         {showPct && <Percent value={sum.percent} />}
         {c.state === 'done' && <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>{revealLabel(window.api.platform)}</button>}
       </div>
@@ -126,18 +130,21 @@ function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
   const reduce = useReducedMotion()
   const st = it.status
   const act = (x: ItemAction) => () => a.controlItem(c.id, it.index, x)
+  const key = `${c.id}:${it.index}`
+  const canPlay = st === 'done' && !!it.path && !a.gone(key)
+  const run = () => a.play(key, it.path)
   const left = st === 'running' ? [displaySpeed(it.speed), it.eta && `${it.eta} left`].filter(Boolean).join(' · ') || 'Starting'
     : st === 'waiting' ? 'Waiting' : st === 'paused' ? 'Paused' : st === 'cancelled' ? 'Cancelled' : ''
   return (
     <motion.li layout={reduce ? false : 'position'} className={`sub ${st}`}
       initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.97 }}
       transition={reduce ? { duration: 0 } : { layout: spring, opacity: { duration: 0.2 } }}>
-      <div className="sub-thumb">{it.thumbnail ? <img src={it.thumbnail} alt="" draggable={false} /> : <div className="thumb-empty" />}</div>
+      <div className={`sub-thumb${canPlay ? ' playable' : ''}`} {...playable(canPlay, `Play ${it.title}`, run)}>{it.thumbnail ? <img src={it.thumbnail} alt="" draggable={false} /> : <div className="thumb-empty" />}</div>
       <div className="sub-body">
-        <div className="sub-top"><span className="sub-n">{it.index}</span><span className="sub-t" title={it.title}>{it.title}</span></div>
+        <div className="sub-top"><span className="sub-n">{it.index}</span><span className={`sub-t${canPlay ? ' playable' : ''}`} title={it.title} {...playable(canPlay, `Play ${it.title}`, run)}>{it.title}</span></div>
         {(st === 'running' || st === 'paused') && <Bar value={it.percent} paused={st === 'paused'} />}
         <div className="sub-meta">
-          {st === 'done' ? <span className="ok">Done</span>
+          {st === 'done' ? (a.gone(key) ? <span className="gone">File moved or deleted</span> : <span className="ok">Done</span>)
             : st === 'error' ? <span className="error-text sub-err" title={it.message}>{it.message || 'Failed'}</span>
             : <span>{left}</span>}
           {(st === 'running' || (st === 'paused' && it.percent > 0)) && <Percent value={it.percent} />}
@@ -169,6 +176,11 @@ export function JobCard({ c, a, place }: { c: Card; a: CardActions; place?: numb
   const showBar = (c.state === 'running' && c.live !== 'live') || c.state === 'paused' || (group && c.state === 'waiting' && percent > 0)
   const title = c.title || (c.state === 'error' ? 'Could not download' : 'Getting video details')
   const err = c.state === 'error'
+  // Finished video: thumbnail and title play it. Finished batch: the thumbnail opens the folder.
+  const doneItem = group ? c.items.find((i) => i.status === 'done' && i.path) : undefined
+  const playPath = c.state !== 'done' ? '' : group ? (doneItem ? dirOf(doneItem.path) : '') : c.path
+  const canPlay = !!playPath && !a.gone(c.id)
+  const run = () => a.play(c.id, playPath)
   return (
     <motion.li ref={el} layout="position" data-card={c.id} className={`card ${c.state}${group ? ' group' : ''}${movable ? ' movable' : ''}${dragging ? ' dragging' : ''}`}
       tabIndex={movable ? 0 : undefined} aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
@@ -182,10 +194,10 @@ export function JobCard({ c, a, place }: { c: Card; a: CardActions; place?: numb
       exit={{ opacity: 0, scale: 0.96, filter: 'blur(4px)' }} transition={{ ...spring, x: { duration: 0.4 } }}>
       {movable && <span className="grip" aria-hidden="true" onPointerDown={(e) => { e.preventDefault(); controls.start(e) }}><IGrip /></span>}
       <div className="card-main">
-        <div className="thumb">{c.thumbnail ? <img src={c.thumbnail} alt="" draggable={false} /> : <div className="thumb-empty" />}</div>
+        <div className={`thumb${canPlay ? ' playable' : ''}`} {...playable(canPlay, group ? 'Open folder' : `Play ${title}`, run)}>{c.thumbnail ? <img src={c.thumbnail} alt="" draggable={false} /> : <div className="thumb-empty" />}</div>
         <div className="body">
           <div className="row">
-            <div className="title" title={title}>{title}</div>
+            <div className={`title${canPlay && !group ? ' playable' : ''}`} title={title} {...playable(canPlay && !group, `Play ${title}`, run)}>{title}</div>
             <Actions c={c} a={a} sum={sum} />
           </div>
           <div className="row badges"><Badge domain={c.domain} site={c.site} />

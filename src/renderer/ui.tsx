@@ -74,6 +74,15 @@ export function Badge({ domain, site }: { domain: string; site: string }) {
   )
 }
 
+// Props that make a thumbnail or title clickable like a button: pointer, Tab focus, Enter and Space.
+export function playable(on: boolean, label: string, run: () => void) {
+  if (!on) return {}
+  return {
+    role: 'button' as const, tabIndex: 0, 'aria-label': label, onClick: run,
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); run() } }
+  }
+}
+
 export function IconBtn({ tip, onClick, children }: { tip: string; onClick: () => void; children: ReactNode }) {
   return <button className="icon-btn glass-ico" data-tip={tip} aria-label={tip} onClick={onClick}>{children}</button>
 }

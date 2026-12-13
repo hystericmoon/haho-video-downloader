@@ -3,22 +3,25 @@ import { AnimatePresence, motion } from 'motion/react'
 import { formatBytes } from '../main/format'
 import { searchHistory } from '../main/history'
 import type { HistoryView } from './types'
-import { Badge, IClose, IconBtn, ICopy, IDownload, IFolder, ISearch } from './ui'
+import { Badge, IClose, IconBtn, ICopy, IDownload, IFolder, ISearch, playable } from './ui'
 import { revealLabel } from '../main/platform-ui'
 
 const when = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
 function Row({ e, onAgain }: { e: HistoryView; onAgain: (url: string) => void }) {
   const [copied, setCopied] = useState(false)
-  const gone = e.status === 'done' && !e.exists
+  const [missing, setMissing] = useState(false)
+  const gone = e.status === 'done' && (!e.exists || missing)
+  const canPlay = e.status === 'done' && !gone && !!e.path
+  const run = async () => { if ((await window.api.openPath(e.path)) === 'missing') setMissing(true) }
   const meta = e.status === 'done'
     ? [e.count ? `${e.count} ${e.count === 1 ? 'video' : 'videos'}` : '', e.size > 0 ? formatBytes(e.size) : '', e.quality].filter(Boolean)
     : [e.quality]
   return (
     <motion.li layout="position" className={`hrow ${e.status}`} initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} transition={{ duration: 0.2 }}>
-      <div className="thumb hthumb">{e.thumbnail ? <img src={e.thumbnail} alt="" draggable={false} loading="lazy" /> : <div className="thumb-empty still" />}</div>
+      <div className={`thumb hthumb${canPlay ? ' playable' : ''}`} {...playable(canPlay, e.count ? 'Open folder' : `Play ${e.title}`, run)}>{e.thumbnail ? <img src={e.thumbnail} alt="" draggable={false} loading="lazy" /> : <div className="thumb-empty still" />}</div>
       <div className="body">
-        <div className="title" title={e.title}>{e.title}</div>
+        <div className={`title${canPlay && !e.count ? ' playable' : ''}`} title={e.title} {...playable(canPlay && !e.count, `Play ${e.title}`, run)}>{e.title}</div>
         <div className="row badges">
           <Badge domain={e.domain} site={e.site} />
           <span className="meta hmeta">{[when(e.date), ...meta].join(' · ')}</span>
@@ -56,7 +59,8 @@ export function History({ onAgain }: { onAgain: (url: string) => void }) {
       <div className="h-head">
         <div className="glass pill field search">
           <span className="search-ico"><ISearch /></span>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search history" spellCheck={false} aria-label="Search history" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape' && q) { e.preventDefault(); e.stopPropagation(); setQ('') } }}
+            placeholder="Search history" spellCheck={false} aria-label="Search history" />
         </div>
         {all.length > 0 && (
           <div className="h-clear">
@@ -69,7 +73,9 @@ export function History({ onAgain }: { onAgain: (url: string) => void }) {
         )}
       </div>
       {list && all.length === 0 && <div className="empty">Your finished downloads show up here</div>}
-      {list && all.length > 0 && shown.length === 0 && <div className="empty">Nothing found</div>}
+      {list && all.length > 0 && shown.length === 0 && (
+        <div className="empty" role="status">No downloads match &quot;{q.trim()}&quot; <button className="text-btn" onClick={() => setQ('')}>Clear search</button></div>
+      )}
       <ul className="hlist">
         <AnimatePresence initial={false}>
           {shown.map((e) => <Row key={e.id} e={e} onAgain={onAgain} />)}

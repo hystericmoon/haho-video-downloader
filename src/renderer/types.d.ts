@@ -15,6 +15,8 @@ declare global {
       control(id: string, action: ControlAction): Promise<void>
       controlItem(id: string, index: number, action: ItemAction): Promise<void>
       revealInFinder(p: string): Promise<void>
+      openPath(p: string): Promise<'ok' | 'missing' | 'refused' | 'error'>
+      diskFree(): Promise<number>
       readClipboard(): Promise<string>
       copyText(t: string): Promise<void>
       openFullDisk(): Promise<void>
@@ -25,6 +27,7 @@ declare global {
       checkUpdate(): Promise<ToolInfo>
       onProgress(cb: (e: ProgressEvent) => void): () => void
       onTool(cb: (t: ToolInfo) => void): () => void
+      onFocusCard(cb: (id: string) => void): () => void
       onHistory(cb: () => void): () => void
     }
   }

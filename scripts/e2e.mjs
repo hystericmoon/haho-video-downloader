@@ -83,8 +83,9 @@ const ellipsized = (sel, p = page) => p.evaluate((s) => { const e = document.que
 
 // Extra app instances (own user data) for fake tools and the update test.
 const extraApps = []
-async function launchExtra({ settings = {}, env = {}, noUpdate = true } = {}) {
+async function launchExtra({ settings = {}, env = {}, noUpdate = true, history } = {}) {
   const ud = mkdtempSync(join(tmpdir(), 'vd-extra-'))
+  if (history) writeFileSync(join(ud, 'history.json'), JSON.stringify(history))
   writeFileSync(join(ud, 'settings.json'), JSON.stringify({ folder: SAVE, ...settings }))
   const e = { ...process.env, VD_USER_DATA: ud, ...env }
   if (noUpdate) e.VD_NO_UPDATE = '1'; else delete e.VD_NO_UPDATE
@@ -102,10 +103,20 @@ function makeFake(dir) {
 [ "$1" = "--version" ] && { echo fake; exit 0; }
 [ "$1" = "--help" ] && exit 0
 echo "$@" >> "$VD_FAKE_LOG"
+THUMB="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22160%22 height=%2290%22%3E%3Crect width=%22160%22 height=%2290%22 fill=%22%235b7fb0%22/%3E%3Ccircle cx=%2280%22 cy=%2245%22 r=%2224%22 fill=%22%23ffffff%22 fill-opacity=%22.5%22/%3E%3C/svg%3E"
 if [[ " $* " == *" -J "* ]]; then
   if [ "$VD_FAKE_MODE" = "upcoming" ]; then echo '{"_type":"video","title":"Big show later","is_upcoming":true,"live_status":"is_upcoming","extractor_key":"Youtube","webpage_url_domain":"youtube.com"}'; exit 0; fi
   if [ "$VD_FAKE_MODE" = "cookies" ]; then echo "ERROR: PermissionError: [Errno 1] Operation not permitted: '/Users/x/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies'" >&2; exit 1; fi
-  echo '{"_type":"video","title":"Fake video","extractor_key":"Youtube","webpage_url_domain":"youtube.com"}'; exit 0
+  T="\${VD_FAKE_TITLE:-Fake video}"
+  if [ -n "$VD_FAKE_SIZE" ]; then echo "{\\"_type\\":\\"video\\",\\"title\\":\\"$T\\",\\"thumbnail\\":\\"$THUMB\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"formats\\":[{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"mp4a\\",\\"height\\":720,\\"filesize\\":$VD_FAKE_SIZE}]}"; exit 0; fi
+  echo "{\\"_type\\":\\"video\\",\\"title\\":\\"$T\\",\\"thumbnail\\":\\"$THUMB\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\"}"; exit 0
+fi
+if [ "$VD_FAKE_MODE" = "ok" ] || [ "$VD_FAKE_MODE" = "prog" ]; then
+  T="\${VD_FAKE_TITLE:-Fake video}"; f="$VD_FAKE_OUT/$T.mp4"; mkdir -p "$VD_FAKE_OUT"
+  echo "VDMETA {\\"title\\":\\"$T\\",\\"thumbnail\\":\\"$THUMB\\",\\"filename\\":\\"$f\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\"}"
+  if [ "$VD_FAKE_MODE" = "prog" ]; then echo "VDPROG| 40.0%|1.00MiB/s|00:03"; trap 'exit 130' INT TERM; sleep 60 & wait; exit 0; fi
+  head -c 200000 /dev/zero > "$f"
+  echo "VDPROG|100.0%|1.00MiB/s|00:00"; echo "VDFILE $f"; exit 0
 fi
 if [ "$VD_FAKE_MODE" = "fail" ]; then echo "ERROR: [youtube] x: Video unavailable" >&2; exit 1; fi
 trap 'exit 130' INT TERM
@@ -929,7 +940,7 @@ test('16. settings: open, close, values saved and kept after restart', async () 
   assert.equal(await page.locator('.panel').count(), 0)
   await openSettings()
   const txt = await page.locator('.panel').innerText()
-  for (const l of ['Save folder', 'Downloads at the same time', 'Speed limit', 'Default options', 'Browser sign-in', 'Catch copied links', 'Check for updates', 'Update automatically', 'Lets the app open private posts you can see in that browser.'])
+  for (const l of ['Save folder', 'Downloads at the same time', 'Speed limit', 'Default options', 'Browser sign-in', 'Catch copied links', 'Notify when done', 'Check for updates', 'Update automatically', 'Lets the app open private posts you can see in that browser.'])
     assert.ok(txt.includes(l), `settings text has "${l}"`)
   assert.equal(await page.locator('.panel .s-path').innerText(), SAVE)
   assert.match(await page.locator('#s-tool').innerText(), /^yt-dlp \d{4}\.\d\d\.\d\d/)
@@ -939,6 +950,7 @@ test('16. settings: open, close, values saved and kept after restart', async () 
   assert.equal(await sGroup('Browser sign-in').locator('[aria-checked=true]').innerText(), 'Off')
   assert.equal(await sGroup('Catch copied links').locator('[aria-checked=true]').innerText(), 'Off')
   assert.equal(await page.locator('.panel [role=switch]:has-text("Update automatically")').getAttribute('aria-checked'), 'true')
+  assert.equal(await page.locator('.panel [role=switch]:has-text("Notify when done")').getAttribute('aria-checked'), 'true', 'notify is on by default')
   await assertLayout('settings panel')
   await shot2('settings.png')
   // close with Back, Escape and Cmd+comma
@@ -954,12 +966,13 @@ test('16. settings: open, close, values saved and kept after restart', async () 
   await sGroup('Browser sign-in').getByRole('radio', { name: 'Chrome', exact: true }).click()
   await sGroup('Catch copied links').getByRole('radio', { name: 'On', exact: true }).click()
   await page.locator('.panel [role=switch]:has-text("Update automatically")').click()
+  await page.locator('.panel [role=switch]:has-text("Notify when done")').click()
   // default options share state with the main screen
   await sGroup('Type').getByRole('radio', { name: 'Video', exact: true }).click()
   await sGroup('Quality').getByRole('radio', { name: '1080p', exact: true }).click()
   await page.waitForTimeout(400)
   let st = settingsFile()
-  assert.equal(st.maxParallel, 2); assert.equal(st.speedLimit, 5); assert.equal(st.browser, 'chrome'); assert.equal(st.catchLinks, true); assert.equal(st.autoUpdate, false); assert.equal(st.options.quality, '1080')
+  assert.equal(st.maxParallel, 2); assert.equal(st.speedLimit, 5); assert.equal(st.browser, 'chrome'); assert.equal(st.catchLinks, true); assert.equal(st.autoUpdate, false); assert.equal(st.notify, false); assert.equal(st.options.quality, '1080')
   await closeSettings()
   assert.equal(await page.locator('main [role=radiogroup][aria-label="Quality"] [aria-checked=true]').innerText(), '1080p', 'main screen shows the same default')
   await app.close(); await launch()
@@ -969,6 +982,7 @@ test('16. settings: open, close, values saved and kept after restart', async () 
   assert.equal(await sGroup('Browser sign-in').locator('[aria-checked=true]').innerText(), 'Chrome')
   assert.equal(await sGroup('Catch copied links').locator('[aria-checked=true]').innerText(), 'On')
   assert.equal(await page.locator('.panel [role=switch]:has-text("Update automatically")').getAttribute('aria-checked'), 'false')
+  assert.equal(await page.locator('.panel [role=switch]:has-text("Notify when done")').getAttribute('aria-checked'), 'false', 'notify off is kept after restart')
   assert.equal(await sGroup('Quality').locator('[aria-checked=true]').innerText(), '1080p')
   // stepper limits
   for (let i = 0; i < 6; i++) await stepper().locator('button[aria-label="More"]').click({ force: true }).catch(() => {})
@@ -982,10 +996,11 @@ test('16. settings: open, close, values saved and kept after restart', async () 
   await sGroup('Browser sign-in').getByRole('radio', { name: 'Off', exact: true }).click()
   await sGroup('Catch copied links').getByRole('radio', { name: 'Off', exact: true }).click()
   await page.locator('.panel [role=switch]:has-text("Update automatically")').click()
+  await page.locator('.panel [role=switch]:has-text("Notify when done")').click()
   await sGroup('Quality').getByRole('radio', { name: '720p', exact: true }).click()
   await page.waitForTimeout(400)
   st = settingsFile()
-  assert.equal(st.maxParallel, 3); assert.equal(st.speedLimit, 0); assert.equal(st.browser, 'off'); assert.equal(st.catchLinks, false); assert.equal(st.autoUpdate, true)
+  assert.equal(st.maxParallel, 3); assert.equal(st.speedLimit, 0); assert.equal(st.browser, 'off'); assert.equal(st.catchLinks, false); assert.equal(st.autoUpdate, true); assert.equal(st.notify, true)
   await closeSettings()
 })
 
@@ -1132,7 +1147,7 @@ test('20. history: rows, search, row actions, remove, clear with confirm', { tim
   for (const t of await page.locator('.hrow .title').allInnerTexts()) assert.ok(/zoo|W{50}/i.test(t))
   await shot2('history-search.png')
   await page.fill('input[aria-label="Search history"]', 'zzzzqqqq')
-  await page.locator('.empty:has-text("Nothing found")').waitFor(); await page.waitForFunction(() => document.querySelectorAll('.hrow').length === 0)
+  await page.locator('.empty:has-text("No downloads match")').waitFor(); await page.waitForFunction(() => document.querySelectorAll('.hrow').length === 0)
   await page.fill('input[aria-label="Search history"]', 'YOUTUBE.COM'); await page.waitForTimeout(300)
   assert.ok(await page.locator('.hrow').count() >= 1, 'search by site')
   await page.fill('input[aria-label="Search history"]', 'watch?v=jNQXAC9IVRw'); await page.waitForTimeout(300)
@@ -1376,4 +1391,224 @@ test('25. yt-dlp update: installs a checked copy into user data and the app uses
   for (const b of await x.p.locator('.card button[aria-label="Cancel download"]').all()) await b.click().catch(() => {})
   await x.close()
   rmSync(join(SAVE, '..', 'x'), { force: true })
+})
+
+
+// ---- alerts, play, history search, disk warning, Dock progress (fake tool: fast, no network) ----
+const stubOpen = (a) => a.evaluate(({ shell }) => { globalThis.__opened = []; shell.openPath = async (p) => { globalThis.__opened.push(p); return '' } })
+const opened = (a) => a.evaluate(() => globalThis.__opened)
+const fakeEnv = (dir, extra = {}) => { const log = join(dir, 'log.txt'); writeFileSync(log, ''); return { VD_YTDLP: makeFake(dir), VD_FAKE_LOG: log, VD_FAKE_MODE: 'ok', VD_FAKE_OUT: join(dir, 'out'), ...extra } }
+const THUMB = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22160%22 height=%2290%22%3E%3Crect width=%22160%22 height=%2290%22 fill=%22%23a0602f%22/%3E%3C/svg%3E'
+
+test('26. play a finished video: thumbnail, title, Play button, keyboard, missing file, unknown paths refused', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const x = await launchExtra({ env: fakeEnv(dir) })
+  try {
+    await stubOpen(x.a)
+    await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.click('button.go')
+    const card = x.p.locator('.card').last()
+    await card.locator('.check').waitFor({ timeout: 30000 })
+    await card.locator('.thumb img').waitFor()
+    await x.p.waitForTimeout(900)
+    const file = join(dir, 'out', 'Fake video.mp4')
+    assert.equal(await card.locator('.thumb.playable').count(), 1); assert.equal(await card.locator('.title.playable').count(), 1)
+    assert.equal(await card.locator('button[data-tip="Play"]').count(), 1, 'Play icon button')
+    assert.equal(await card.locator('.thumb').evaluate((e) => getComputedStyle(e).cursor), 'pointer')
+    assert.equal(await card.locator('.title').evaluate((e) => getComputedStyle(e).cursor), 'pointer')
+    await assertLayout('finished card with Play', x.p)
+    await card.hover(); await card.locator('button[data-tip="Play"]').hover(); await x.p.waitForTimeout(700)
+    await shot2('finished-card-play.png', x.p)
+    await card.locator('.thumb').click()
+    await card.locator('.title').click()
+    await card.locator('button[data-tip="Play"]').click()
+    await card.locator('.title').focus(); await x.p.keyboard.press('Enter')
+    await card.locator('.thumb').focus(); await x.p.keyboard.press(' ')
+    await x.p.waitForTimeout(300)
+    assert.deepEqual(await opened(x.a), [file, file, file, file, file], 'every click and key opens the downloaded file')
+    // unknown paths are refused and never opened
+    for (const bad of ['/etc/hosts', join(dir, 'out', '..', 'log.txt'), join(dir, 'out'), '', 'relative.mp4'])
+      assert.equal(await x.p.evaluate((b) => window.api.openPath(b), bad), 'refused', `refused: ${bad}`)
+    assert.equal((await opened(x.a)).length, 5)
+    // the file is gone: say so in place, do not throw
+    rmSync(file)
+    await card.locator('.thumb').click()
+    await card.locator('.gone:has-text("File moved or deleted")').waitFor()
+    assert.equal(await card.locator('.thumb.playable').count(), 0); assert.equal(await card.locator('button[data-tip="Play"]').count(), 0)
+    assert.equal((await opened(x.a)).length, 5, 'nothing opened for a missing file')
+  } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('27. history: search (case, accents), empty state, Escape, thumbnails, play', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  mkdirSync(join(dir, 'out'), { recursive: true })
+  const f1 = join(dir, 'out', 'Cafe.mp4'), f2 = join(dir, 'out', 'Zoo.mp4'), folder = join(dir, 'out', 'Clips')
+  mkdirSync(folder); writeFileSync(f1, 'x'); writeFileSync(f2, 'x')
+  const e = (id, title, o = {}) => ({ id, title, url: `https://example.com/${id}`, site: 'Youtube', domain: 'youtube.com', thumbnail: THUMB, path: '', size: 123456, date: Date.now() - 1000 * id.length, quality: '720p MP4', status: 'done', ...o })
+  const history = [
+    e('a', 'Café del Mar', { path: f1 }), e('bb', 'Me at the zoo', { path: f2 }),
+    e('ccc', 'Ärger im Büro', { site: 'Vimeo', domain: 'vimeo.com', thumbnail: '', path: join(dir, 'out', 'gone.mp4') }),
+    e('dddd', 'Short clips', { count: 3, path: folder })
+  ]
+  const x = await launchExtra({ env: fakeEnv(dir), history })
+  try {
+    await stubOpen(x.a)
+    await x.p.click('.nav [role=tab]:has-text("History")'); await x.p.locator('.hrow').first().waitFor()
+    assert.equal(await x.p.locator('.hrow').count(), 4)
+    assert.equal(await x.p.locator('input[aria-label="Search history"]').getAttribute('placeholder'), 'Search history')
+    assert.equal(await x.p.locator('.hrow .hthumb img').count(), 3, 'three have a picture')
+    assert.equal(await x.p.locator('.hrow .hthumb .thumb-empty').count(), 1, 'the old entry keeps the placeholder')
+    await x.p.waitForTimeout(500); await assertLayout('history with pictures', x.p)
+    const search = x.p.locator('input[aria-label="Search history"]')
+    const titles = () => x.p.locator('.hrow .title').allInnerTexts()
+    await search.fill('CAFE'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 1)
+    assert.deepEqual(await titles(), ['Café del Mar'])
+    await search.fill('café'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 1)
+    await search.fill('buro'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 1)
+    assert.deepEqual(await titles(), ['Ärger im Büro'])
+    await search.fill('VIMEO.com'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 1)
+    await search.fill('YOUTUBE'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 3)
+    await search.fill('a'); await x.p.waitForTimeout(500)
+    await shot2('history-search-thumbs.png', x.p)
+    await search.fill('zzqq'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 0)
+    assert.match(await x.p.locator('.empty').innerText(), /^No downloads match "zzqq"\s+Clear search$/)
+    await assertLayout('history empty search', x.p)
+    await shot2('history-search-empty.png', x.p)
+    await x.p.click('.empty button:has-text("Clear search")')
+    await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 4)
+    assert.equal(await search.inputValue(), '')
+    await search.fill('zoo'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 1)
+    await search.press('Escape'); await x.p.waitForFunction(() => document.querySelectorAll('.hrow').length === 4)
+    assert.equal(await search.inputValue(), '', 'Escape clears the search')
+    // play: thumbnail and title of a row, keyboard, a folder for a batch row, nothing for a missing file
+    const row = (t) => x.p.locator(`.hrow:has(.title:text-is("${t}"))`)
+    await row('Café del Mar').locator('.hthumb').click()
+    await row('Me at the zoo').locator('.title').click()
+    await row('Me at the zoo').locator('.title').focus(); await x.p.keyboard.press('Enter')
+    await row('Short clips').locator('.hthumb').click()
+    await x.p.waitForTimeout(300)
+    assert.deepEqual(await opened(x.a), [f1, f2, f2, folder])
+    assert.equal(await row('Ärger im Büro').locator('.hthumb.playable').count(), 0, 'a missing file cannot be played')
+    assert.equal(await row('Ärger im Büro').locator('.gone').innerText(), 'File moved or deleted')
+    rmSync(f1)
+    await row('Café del Mar').locator('.hthumb').click()
+    await row('Café del Mar').locator('.gone:has-text("File moved or deleted")').waitFor()
+    assert.equal((await opened(x.a)).length, 4)
+  } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('28. disk space warning: shows with low space, Download anyway proceeds, Change folder re-checks', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const other = join(dir, 'other'); mkdirSync(other)
+  const x = await launchExtra({ env: fakeEnv(dir, { VD_FAKE_FREE_BYTES: String(800e6), VD_FAKE_SIZE: String(1.2e9) }) })
+  try {
+    await x.p.fill('input[aria-label="Video link"]', ZOO)
+    await x.p.locator('.pv-title').waitFor({ timeout: 20000 })
+    await x.p.click('button.go')
+    const warn = x.p.locator('.hint.disk')
+    await warn.waitFor()
+    assert.equal(await warn.locator('span').first().innerText(), 'Only 800 MB free on this disk. This download needs about 1.2 GB.')
+    assert.deepEqual(await warn.locator('button').allInnerTexts(), ['Download anyway', 'Change folder'])
+    assert.equal(await x.p.locator('.card').count(), 0, 'nothing starts until the user decides')
+    await assertLayout('disk warning', x.p)
+    await shot2('disk-warning.png', x.p)
+    // typing a new link clears the warning
+    await x.p.fill('input[aria-label="Video link"]', ''); await x.p.locator('.hint.disk').waitFor({ state: 'detached' })
+    await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.locator('.pv-title').waitFor({ timeout: 20000 })
+    await x.p.click('button.go'); await warn.waitFor()
+    // Change folder: pick a folder, the check runs again (space is still fake-low)
+    await x.a.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, other)
+    await x.p.click('.hint.disk button:has-text("Change folder")')
+    await x.p.waitForFunction((n) => document.querySelector('.folder strong')?.textContent === n, 'other')
+    await x.p.locator('.hint.disk').waitFor()
+    assert.equal(await x.p.locator('.card').count(), 0)
+    // Download anyway
+    await x.p.click('.hint.disk button:has-text("Download anyway")')
+    const card = x.p.locator('.card').last()
+    await card.locator('.check').waitFor({ timeout: 30000 })
+    assert.equal(await x.p.locator('.hint.disk').count(), 0)
+  } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
+  // plenty of room: no warning, the download just starts
+  const dir2 = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const y = await launchExtra({ env: fakeEnv(dir2, { VD_FAKE_FREE_BYTES: String(50e9), VD_FAKE_SIZE: String(1.2e9) }) })
+  try {
+    await y.p.fill('input[aria-label="Video link"]', ZOO); await y.p.locator('.pv-title').waitFor({ timeout: 20000 })
+    await y.p.click('button.go')
+    await y.p.locator('.card .check').waitFor({ timeout: 30000 })
+    assert.equal(await y.p.locator('.hint.disk').count(), 0)
+  } finally { await y.close(); rmSync(dir2, { recursive: true, force: true }) }
+  // size unknown and under 1 GB free: warns too
+  const dir3 = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const z = await launchExtra({ env: fakeEnv(dir3, { VD_FAKE_FREE_BYTES: String(900e6) }) })
+  try {
+    await z.p.fill('input[aria-label="Video link"]', ZOO); await z.p.locator('.pv-title').waitFor({ timeout: 20000 })
+    await z.p.click('button.go')
+    await z.p.locator('.hint.disk:has-text("Only 900 MB free on this disk.")').waitFor()
+  } finally { await z.close(); rmSync(dir3, { recursive: true, force: true }) }
+})
+
+test('29. notification: only when the window is in the background, once, honours the switch, click shows the card', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const x = await launchExtra({ env: fakeEnv(dir) })
+  try {
+    await x.a.evaluate(({ Notification }) => {
+      globalThis.__notes = []; globalThis.__noteObjs = []
+      Notification.isSupported = () => true
+      Notification.prototype.show = function () { globalThis.__notes.push({ title: this.title, body: this.body }); globalThis.__noteObjs.push(this) }
+    })
+    const notes = () => x.a.evaluate(() => globalThis.__notes)
+    const run = async (n) => { await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.click('button.go'); await x.p.locator('.card .check').nth(n).waitFor({ timeout: 30000 }); await x.p.waitForTimeout(400) }
+    // window in front: nothing
+    await x.a.evaluate(() => { globalThis.__vdFocus = true })
+    await run(0)
+    assert.deepEqual(await notes(), [])
+    // window in the background: one message
+    await x.a.evaluate(() => { globalThis.__vdFocus = false })
+    await run(1)
+    assert.deepEqual(await notes(), [{ title: 'Download finished', body: 'Fake video' }])
+    // clicking it shows the Downloads tab and the card
+    await x.p.click('.nav [role=tab]:has-text("History")'); await x.p.locator('.hrow').first().waitFor()
+    await x.a.evaluate(() => globalThis.__noteObjs[0].emit('click'))
+    await x.p.locator('.nav [role=tab][aria-selected=true]:has-text("Downloads")').waitFor()
+    await x.p.locator('.card').first().waitFor()
+    // switch off in Settings: no message
+    await x.p.click('button[aria-label="Settings"]'); await x.p.locator('.panel').waitFor()
+    assert.equal(await x.p.locator('.panel [role=switch]:has-text("Notify when done")').getAttribute('aria-checked'), 'true')
+    await x.p.locator('.panel [role=switch]:has-text("Notify when done")').click(); await x.p.waitForTimeout(400)
+    assert.equal(JSON.parse(readFileSync(join(x.ud, 'settings.json'), 'utf8')).notify, false)
+    await x.p.click('.panel .back'); await x.p.locator('.panel').waitFor({ state: 'detached' })
+    await run(2)
+    assert.equal((await notes()).length, 1, 'no message when the switch is off')
+  } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
+  // a failed download in the background says so
+  const dir2 = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const y = await launchExtra({ env: fakeEnv(dir2, { VD_FAKE_MODE: 'fail' }) })
+  try {
+    await y.a.evaluate(({ Notification }) => { globalThis.__notes = []; Notification.isSupported = () => true; Notification.prototype.show = function () { globalThis.__notes.push({ title: this.title, body: this.body }) }; globalThis.__vdFocus = false })
+    await y.p.fill('input[aria-label="Video link"]', ZOO); await y.p.click('button.go')
+    await y.p.locator('.card .error-text').waitFor({ timeout: 30000 }); await y.p.waitForTimeout(400)
+    const n = await y.a.evaluate(() => globalThis.__notes)
+    assert.equal(n.length, 1); assert.equal(n[0].title, 'Download failed')
+  } finally { await y.close(); rmSync(dir2, { recursive: true, force: true }) }
+})
+
+test('30. Dock progress and badge follow the running downloads', { timeout: 120000 }, async (t) => {
+  if (process.platform !== 'darwin') return t.skip('Mac only check')
+  const dir = mkdtempSync(join(tmpdir(), 'vd-fake-'))
+  const x = await launchExtra({ env: fakeEnv(dir, { VD_FAKE_MODE: 'prog' }) })
+  try {
+    await x.a.evaluate(({ BrowserWindow, app }) => {
+      globalThis.__bars = []; globalThis.__badges = []
+      BrowserWindow.prototype.setProgressBar = function (p, o) { globalThis.__bars.push([p, o ?? null]) }
+      app.setBadgeCount = (n) => { globalThis.__badges.push(n); return true }
+    })
+    await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.click('button.go')
+    await x.p.waitForFunction(() => /40/.test(document.querySelector('.card .percent')?.textContent || ''), null, { timeout: 30000 })
+    await x.p.waitForTimeout(600)
+    const last = (k) => x.a.evaluate((_, k) => globalThis[k].at(-1), k)
+    assert.equal((await last('__bars'))[0], 0.4); assert.equal(await last('__badges'), 1)
+    await x.p.locator('.card button[aria-label="Cancel download"]').click()
+    await x.p.locator('.card:has-text("Cancelled")').waitFor({ timeout: 15000 })
+    await x.p.waitForTimeout(600)
+    assert.equal((await last('__bars'))[0], -1, 'bar is cleared when nothing runs'); assert.equal(await last('__badges'), 0)
+  } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
 })

@@ -27,6 +27,7 @@ export interface Settings {
   browser: Browser
   catchLinks: boolean
   autoUpdate: boolean
+  notify: boolean // system message when a download ends and the window is in the background
   lastUpdateCheck: number // ms since epoch, 0 = never
   options: FileOptions
 }

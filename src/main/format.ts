@@ -41,3 +41,12 @@ export function displaySpeed(s: string): string {
   const n = m ? parseFloat(m[1]) * (RATE_UNITS[m[2].toLowerCase()] ?? 0) : 0
   return formatRate(n)
 }
+
+// The folder of a file path, for either kind of separator.
+export function dirOf(p: string): string {
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  return i > 0 ? p.slice(0, i) : ''
+}
+
+// Accent- and case-insensitive text for searching.
+export const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()

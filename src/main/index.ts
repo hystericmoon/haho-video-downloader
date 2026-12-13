@@ -1,6 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { join, basename, dirname, extname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
@@ -10,6 +10,8 @@ import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runt
 import { applyOrder, clampParallel, groupState, itemNext, pickToStart, startOrder } from './queue'
 import type { ItemCmd, ItemState } from './queue'
 import { qualityLabel } from './format'
+import { dockPlan, notifyDecision } from './alerts'
+import { isKnownPath } from './play'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
 import { canInstallNow, checkAndInstall, selectTool, shouldAutoCheck, toolCandidates, updateErrorMessage, versionOfAsync } from './updater'
 import type { EnqueueRequest, Fix, FileOptions, HistoryEntry, HistoryView, JobState, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from './types'
@@ -22,7 +24,7 @@ else app.setPath('userData', join(app.getPath('appData'), 'video-downloader'))
 function settingsPath() { return join(app.getPath('userData'), 'settings.json') }
 function loadSettings(): Settings {
   const d: Settings = {
-    folder: app.getPath('downloads'), maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, lastUpdateCheck: 0,
+    folder: app.getPath('downloads'), maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, notify: true, lastUpdateCheck: 0,
     options: { ...DEFAULT_OPTIONS }
   }
   try {
@@ -33,6 +35,7 @@ function loadSettings(): Settings {
     d.browser = effectiveBrowser(normalizeBrowser(j.browser))
     d.catchLinks = j.catchLinks === true
     d.autoUpdate = j.autoUpdate !== false
+    d.notify = j.notify !== false
     d.lastUpdateCheck = typeof j.lastUpdateCheck === 'number' ? j.lastUpdateCheck : 0
     // Older versions stored only "quality".
     d.options = normalizeOptions(j.options ?? { quality: j.quality })
@@ -145,7 +148,7 @@ interface Item {
   child?: ChildProcess
   stopping: null | 'pause' | 'cancel' | 'remove'
   filename: string; resumed: boolean
-  path: string; size: number; message: string; fix: Fix
+  path: string; size: number; message: string; fix: Fix; percent: number
 }
 interface Job {
   id: string; url: string; options: FileOptions; folder: string
@@ -158,15 +161,63 @@ interface Job {
   resumed: boolean
   live: boolean; wait: boolean
   title: string; thumbnail: string; site: string; domain: string
-  path: string; size: number
+  path: string; size: number; percent: number
   historyId: string
 }
 const jobs = new Map<string, Job>()
 
-const jobPatch = (j: Job, patch: Extract<ProgressEvent, { type: 'job' }>['patch']) => send({ type: 'job', id: j.id, patch })
-const itemPatch = (j: Job, index: number, patch: Extract<ProgressEvent, { type: 'item' }>['patch']) => send({ type: 'item', id: j.id, index, patch })
+const jobPatch = (j: Job, patch: Extract<ProgressEvent, { type: 'job' }>['patch']) => { if (typeof patch.percent === 'number') j.percent = patch.percent; send({ type: 'job', id: j.id, patch }); scheduleDock() }
+const itemPatch = (j: Job, index: number, patch: Extract<ProgressEvent, { type: 'item' }>['patch']) => {
+  if (typeof patch.percent === 'number') { const it = j.items.find((x) => x.index === index); if (it) it.percent = patch.percent }
+  send({ type: 'item', id: j.id, index, patch }); scheduleDock()
+}
 function setState(j: Job, state: JobState, extra: Extract<ProgressEvent, { type: 'job' }>['patch'] = {}) { j.state = state; jobPatch(j, { state, ...extra }) }
 function setItem(j: Job, it: Item, state: ItemState, extra: Extract<ProgressEvent, { type: 'item' }>['patch'] = {}) { it.state = state; itemPatch(j, it.index, { status: state, ...extra }) }
+
+// ---- Dock / taskbar progress ----
+let dockTimer: NodeJS.Timeout | null = null, errorFlashUntil = 0
+function scheduleDock() {
+  if (dockTimer) return
+  dockTimer = setTimeout(() => { dockTimer = null; applyDock() }, 200)
+}
+function applyDock() {
+  const flash = errorFlashUntil > Date.now()
+  const plan = dockPlan(slots().map((s) => ({ state: s.state, percent: s.it ? s.it.percent : s.j.percent })), { errorFlash: flash })
+  try {
+    if (win && !win.isDestroyed()) {
+      if (isWin(process.platform) && plan.mode !== 'none') win.setProgressBar(plan.progress, { mode: plan.mode })
+      else win.setProgressBar(plan.progress)
+    }
+    if (process.platform === 'darwin') app.setBadgeCount(plan.badge)
+  } catch { /* not supported here */ }
+}
+
+// ---- notifications ----
+const liveNotes = new Set<Notification>()
+const windowFocused = (): boolean => {
+  const o = (globalThis as any).__vdFocus // tests set this to fake a window in the background
+  return typeof o === 'boolean' ? o : !!win && !win.isDestroyed() && win.isFocused()
+}
+function notifyEnd(j: Job, state: 'done' | 'error' | 'cancelled') {
+  const d = notifyDecision({
+    enabled: loadSettings().notify, focused: windowFocused(), state, batch: !!j.batch, title: j.title || j.url,
+    done: j.items.filter((i) => i.state === 'done').length, total: j.items.length
+  })
+  if (!d || !Notification.isSupported()) return
+  try {
+    const n = new Notification({ title: d.title, body: d.body, silent: false })
+    liveNotes.add(n)
+    n.on('click', () => {
+      liveNotes.delete(n)
+      if (!win || win.isDestroyed()) return
+      if (win.isMinimized()) win.restore()
+      win.show(); win.focus()
+      win.webContents.send('focusCard', j.id)
+    })
+    n.on('close', () => liveNotes.delete(n))
+    n.show()
+  } catch { /* ignore */ }
+}
 
 // ---- history ----
 const historyPath = () => join(app.getPath('userData'), 'history.json')
@@ -189,6 +240,9 @@ function endJob(j: Job, state: 'done' | 'error' | 'cancelled', extra: Extract<Pr
   if (j.batch) e.count = j.items.filter((i) => i.state === 'done').length
   if (state === 'error' && extra.message) e.message = extra.message
   saveHistory(addEntry(getHistory(), e))
+  notifyEnd(j, state)
+  if (state === 'error' && isWin(process.platform)) { errorFlashUntil = Date.now() + 2500; setTimeout(applyDock, 2600) }
+  scheduleDock()
 }
 function sizeOf(p: string): number { try { return statSync(p).size } catch { return 0 } }
 // Total size of every file that starts with the output name (covers the .part file of a live recording).
@@ -250,6 +304,7 @@ interface Slot { j: Job; it?: Item; state: string }
 const slots = (): Slot[] => [...jobs.values()].flatMap((j): Slot[] => (j.batch ? j.items.map((it) => ({ j, it, state: it.state })) : [{ j, state: j.state }]))
 
 function pump() {
+  scheduleDock()
   const list = slots()
   if (updatePending && canInstallNow(list.map((s) => s.state))) { runUpdate(); return }
   for (const i of pickToStart(list.map((s) => s.state), loadSettings().maxParallel)) {
@@ -473,7 +528,7 @@ function enqueue(p: EnqueueRequest): { ok: true } | { ok: false; error: string }
     idx.forEach((n, k) => {
       if (seen.has(n)) return
       seen.add(n)
-      items.push({ index: n, id: ids[k] ?? '', url: isHttpUrl(urls[k] ?? '') ? urls[k].trim() : '', state: 'waiting', stopping: null, filename: '', resumed: false, path: '', size: 0, message: '', fix: '' })
+      items.push({ index: n, id: ids[k] ?? '', url: isHttpUrl(urls[k] ?? '') ? urls[k].trim() : '', state: 'waiting', stopping: null, filename: '', resumed: false, path: '', size: 0, message: '', fix: '', percent: 0 })
     })
   }
   const m = (p.meta && typeof p.meta === 'object' ? p.meta : {}) as Record<string, unknown>
@@ -481,7 +536,7 @@ function enqueue(p: EnqueueRequest): { ok: true } | { ok: false; error: string }
   const j: Job = {
     id: p.id, url: p.url.trim(), options, folder: loadSettings().folder, batch, items, state: 'waiting', stopping: null, filename: '', resumed: false,
     live: p.live === true, wait: p.wait === true,
-    title: batch ? batch.title : t(m.title), thumbnail: t(m.thumbnail), site: t(m.site), domain: t(m.domain), path: '', size: 0, historyId: ''
+    title: batch ? batch.title : t(m.title), thumbnail: t(m.thumbnail), site: t(m.site), domain: t(m.domain), path: '', size: 0, percent: 0, historyId: ''
   }
   jobs.set(j.id, j)
   jobPatch(j, { state: 'waiting' })
@@ -532,6 +587,17 @@ function control(id: string, action: 'pause' | 'resume' | 'retry' | 'cancel' | '
   }
 }
 
+// Files and folders from this session's downloads and the history.
+function knownPaths(): string[] {
+  const out: string[] = []
+  for (const j of jobs.values()) {
+    if (j.path) out.push(j.path)
+    for (const it of j.items) if (it.path) out.push(it.path, dirname(it.path))
+  }
+  for (const e of getHistory()) if (e.path) out.push(e.path)
+  return out
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 560, height: 720, minWidth: 520, minHeight: 640, resizable: true,
@@ -548,6 +614,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (isWin(process.platform)) app.setAppUserModelId('local.personal.videodownloader')
   ipcMain.handle('getSettings', () => loadSettings())
   ipcMain.handle('setSettings', (_e, p: SettingsPatch) => {
     const cur = loadSettings(), n: Settings = { ...cur }
@@ -557,6 +624,7 @@ app.whenReady().then(() => {
     if ('browser' in o) n.browser = effectiveBrowser(normalizeBrowser(o.browser))
     if ('catchLinks' in o) n.catchLinks = o.catchLinks === true
     if ('autoUpdate' in o) n.autoUpdate = o.autoUpdate === true
+    if ('notify' in o) n.notify = o.notify === true
     if ('options' in o) n.options = normalizeOptions(o.options)
     saveSettings(n)
     if (n.maxParallel > cur.maxParallel) pump()
@@ -581,6 +649,18 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('controlItem', (_e, id: unknown, index: unknown, action: unknown) => {
     if (typeof id === 'string' && Number.isInteger(index) && ['pause', 'resume', 'retry', 'cancel', 'remove'].includes(action as string)) controlItem(id, index as number, action as ItemCmd)
+  })
+  // Opens a file or folder the app downloaded in the default app. Anything else is refused.
+  ipcMain.handle('openPath', async (_e, p: unknown) => {
+    if (!isKnownPath(p, knownPaths())) return 'refused'
+    if (!existsSync(p as string)) return 'missing'
+    try { return (await shell.openPath(p as string)) ? 'error' : 'ok' } catch { return 'error' }
+  })
+  // Free bytes on the save folder's disk. -1 when unknown.
+  ipcMain.handle('diskFree', (): number => {
+    const fake = process.env['VD_FAKE_FREE_BYTES']
+    if (fake !== undefined && fake !== '' && Number.isFinite(Number(fake))) return Number(fake)
+    try { const s = statfsSync(loadSettings().folder); return Number(s.bavail) * Number(s.bsize) } catch { return -1 }
   })
   ipcMain.handle('revealInFinder', (_e, p: string) => {
     if (typeof p === 'string' && existsSync(p)) shell.showItemInFolder(p)

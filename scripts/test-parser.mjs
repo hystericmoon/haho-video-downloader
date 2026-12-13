@@ -9,6 +9,9 @@ import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, sal
 import { avoidReserved } from '../src/main/args.ts'
 import { formatElapsed, formatBytes, qualityLabel, formatRate, displaySpeed, ordinal, placeLabel } from '../src/main/format.ts'
 import { liveKind } from '../src/main/playlist.ts'
+import { dockPlan, notifyDecision, diskDecision } from '../src/main/alerts.ts'
+import { isKnownPath } from '../src/main/play.ts'
+import { fold, dirOf } from '../src/main/format.ts'
 import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -616,4 +619,78 @@ test('place in line and quality pill hints', () => {
   assert.deepEqual(pillHints({ best: 9, '4k': 9, '1080': 9, '720': 9 }, 1080), { dim: ['4k'], sizes: { best: 9 } }, 'all the same: Best only')
   assert.deepEqual(pillHints({ best: 5, '4k': 5, '1080': 5, '720': 5 }, 1038), { dim: ['4k'], sizes: { best: 5 } }, '1038 is close enough to 1080')
   assert.deepEqual(pillHints({}, 240), { dim: ['4k', '1080', '720'], sizes: {} })
+})
+
+test('dock progress and badge', () => {
+  const sl = (state, percent = 0) => ({ state, percent })
+  assert.deepEqual(dockPlan([], { platform: 'darwin' }), { progress: -1, mode: 'none', badge: 0 })
+  assert.deepEqual(dockPlan([sl('done', 100), sl('error')], { platform: 'darwin' }), { progress: -1, mode: 'none', badge: 0 }, 'finished ones are not active')
+  assert.deepEqual(dockPlan([sl('running', 50)], { platform: 'darwin' }), { progress: 0.5, mode: 'normal', badge: 1 })
+  assert.deepEqual(dockPlan([sl('running', 100), sl('waiting', 0), sl('paused', 50)], { platform: 'win32' }), { progress: 0.5, mode: 'normal', badge: 3 })
+  assert.equal(dockPlan([sl('paused', 40), sl('paused', 60)]).mode, 'paused')
+  assert.equal(dockPlan([sl('paused', 40), sl('paused', 60)]).progress, 0.5)
+  assert.equal(dockPlan([sl('running', 250), sl('running', -5)]).progress, 0.5, 'percent is clamped')
+  assert.equal(dockPlan([sl('running', NaN)]).progress, 0)
+  assert.deepEqual(dockPlan([], { platform: 'win32', errorFlash: true }), { progress: 1, mode: 'error', badge: 0 })
+  assert.deepEqual(dockPlan([], { platform: 'darwin', errorFlash: true }), { progress: -1, mode: 'none', badge: 0 }, 'error mode is Windows only')
+  assert.equal(dockPlan([sl('running', 30)], { platform: 'win32', errorFlash: true }).mode, 'error')
+})
+
+test('notification decision', () => {
+  const b = { enabled: true, focused: false, state: 'done', batch: false, title: 'Me at the zoo', done: 0, total: 0 }
+  assert.deepEqual(notifyDecision(b), { title: 'Download finished', body: 'Me at the zoo' })
+  assert.deepEqual(notifyDecision({ ...b, state: 'error' }), { title: 'Download failed', body: 'Me at the zoo' })
+  assert.deepEqual(notifyDecision({ ...b, batch: true, title: 'Clips', done: 18, total: 20 }), { title: 'Batch finished', body: 'Clips\n18 of 20 done' })
+  assert.deepEqual(notifyDecision({ ...b, batch: true, state: 'error', title: 'Clips', total: 3 }), { title: 'Download failed', body: 'Clips' })
+  assert.equal(notifyDecision({ ...b, focused: true }), null, 'no message while the window is in front')
+  assert.equal(notifyDecision({ ...b, enabled: false }), null, 'switch off')
+  assert.equal(notifyDecision({ ...b, state: 'cancelled' }), null, 'cancel is silent')
+  assert.equal(notifyDecision({ ...b, title: '' }).body, 'Video')
+})
+
+test('disk space decision', () => {
+  const MB = 1e6, GB = 1e9
+  assert.deepEqual(diskDecision(800 * MB, 1.2 * GB), { warn: true, message: 'Only 800 MB free on this disk. This download needs about 1.2 GB.' })
+  assert.equal(diskDecision(1.6 * GB, 1.2 * GB).warn, true, 'needs size + 500 MB')
+  assert.equal(diskDecision(1.7 * GB, 1.2 * GB).warn, false)
+  assert.equal(diskDecision(1.7 * GB + 1, 1.2 * GB).warn, false)
+  assert.equal(diskDecision(900 * MB, null).warn, true, 'unknown size: under 1 GB warns')
+  assert.equal(diskDecision(900 * MB, null).message, 'Only 900 MB free on this disk. This download may not fit.')
+  assert.equal(diskDecision(1 * GB, null).warn, false)
+  assert.equal(diskDecision(5 * GB, null).warn, false)
+  assert.equal(diskDecision(900 * MB, 0).warn, true, 'zero size counts as unknown')
+  assert.equal(diskDecision(-1, 5 * GB).warn, false, 'unknown free space never blocks')
+  assert.equal(diskDecision(NaN, null).warn, false)
+})
+
+test('play: only known paths', () => {
+  const known = ['/Users/a/Downloads/YouTube/Me at the zoo.mp4', '/Users/a/Downloads/YouTube/Clips/']
+  assert.equal(isKnownPath('/Users/a/Downloads/YouTube/Me at the zoo.mp4', known, 'darwin'), true)
+  assert.equal(isKnownPath('/Users/a/Downloads/YouTube/Clips', known, 'darwin'), true, 'trailing slash does not matter')
+  assert.equal(isKnownPath('/Users/a/Downloads/YouTube/Clips/../Me at the zoo.mp4', known, 'darwin'), true, 'normalised to a known file')
+  assert.equal(isKnownPath('/etc/passwd', known, 'darwin'), false)
+  assert.equal(isKnownPath('/Users/a/Downloads/YouTube/Clips/other.mp4', known, 'darwin'), false, 'a file inside a known folder is not known')
+  assert.equal(isKnownPath('/Users/a/Downloads/YouTube/Me at the zoo.mp4.exe', known, 'darwin'), false, 'prefix is not enough')
+  assert.equal(isKnownPath('/Users/a/Downloads/YouTube/Clips/../../../../etc/passwd', known, 'darwin'), false)
+  assert.equal(isKnownPath('', known, 'darwin'), false); assert.equal(isKnownPath(undefined, known, 'darwin'), false); assert.equal(isKnownPath(42, known, 'darwin'), false)
+  assert.equal(isKnownPath('Me at the zoo.mp4', ['Me at the zoo.mp4'], 'darwin'), false, 'relative paths are refused')
+  assert.equal(isKnownPath('/Users/a/x\0.mp4', ['/Users/a/x\0.mp4'], 'darwin'), false, 'NUL byte')
+  assert.equal(isKnownPath('C:\\Users\\A\\Videos\\Zoo.mp4', ['c:\\users\\a\\videos\\zoo.mp4'], 'win32'), true, 'Windows paths are not case sensitive')
+  assert.equal(isKnownPath('C:\\Users\\A\\Videos\\Zoo.mp4', ['C:\\Users\\A\\Videos\\Zoo.mp4'], 'darwin'), false)
+  assert.equal(isKnownPath('C:\\Windows\\System32\\cmd.exe', ['C:\\Users\\A\\Videos\\Zoo.mp4'], 'win32'), false)
+  assert.equal(dirOf('/a/b/c.mp4'), '/a/b'); assert.equal(dirOf('C:\\a\\b\\c.mp4'), 'C:\\a\\b'); assert.equal(dirOf('c.mp4'), '')
+})
+
+test('history search: case and accent insensitive', () => {
+  const e = (title, site = 'Youtube', domain = 'youtube.com', url = 'https://youtube.com/watch?v=1') => ({ id: title, title, url, site, domain, thumbnail: '', path: '', size: 0, date: 0, quality: '', status: 'done' })
+  const list = [e('Café del Mar'), e('Me at the zoo'), e('Ärger im Büro', 'Vimeo', 'vimeo.com', 'https://vimeo.com/9')]
+  assert.deepEqual(searchHistory(list, 'CAFE').map((x) => x.title), ['Café del Mar'])
+  assert.deepEqual(searchHistory(list, 'café').map((x) => x.title), ['Café del Mar'])
+  assert.deepEqual(searchHistory(list, 'arger').map((x) => x.title), ['Ärger im Büro'])
+  assert.deepEqual(searchHistory(list, 'BURO').map((x) => x.title), ['Ärger im Büro'])
+  assert.deepEqual(searchHistory(list, 'vimeo').map((x) => x.title), ['Ärger im Büro'], 'site and domain')
+  assert.equal(searchHistory(list, 'youtube.com').length, 2)
+  assert.equal(searchHistory(list, '  ').length, 3, 'blank shows everything')
+  assert.equal(searchHistory(list, 'zzz').length, 0)
+  assert.equal(fold('Crème BRÛLÉE'), 'creme brulee')
 })

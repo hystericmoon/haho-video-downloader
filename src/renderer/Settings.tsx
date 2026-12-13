@@ -4,7 +4,7 @@ import type { Browser, FileOptions, Settings, SettingsPatch, SpeedLimit, ToolInf
 import { OptionsFields, TypeQuality } from './Options'
 import { IBack, Seg, Stepper, Switch } from './ui'
 
-export type Prefs = Pick<Settings, 'maxParallel' | 'speedLimit' | 'browser' | 'catchLinks' | 'autoUpdate'>
+export type Prefs = Pick<Settings, 'maxParallel' | 'speedLimit' | 'browser' | 'catchLinks' | 'autoUpdate' | 'notify'>
 
 const SPEEDS: { id: string; label: string }[] = [{ id: '0', label: 'Off' }, { id: '1', label: '1' }, { id: '5', label: '5' }, { id: '10', label: '10' }, { id: '50', label: '50' }]
 const BROWSERS: { id: Browser; label: string }[] = [
@@ -61,6 +61,11 @@ export function SettingsPanel({ prefs, folder, options, tool, onPref, onOptions,
           <div className="s-top"><span className="s-label">Catch copied links</span></div>
           <Seg id="s-catch" small label="Catch copied links" value={prefs.catchLinks ? 'on' : 'off'} options={[{ id: 'off', label: 'Off' }, { id: 'on', label: 'On' }]} onChange={(v) => onPref({ catchLinks: v === 'on' })} />
           <div className="s-help">Offers to download a link you copied. The clipboard is read only when you return to this window.</div>
+        </section>
+
+        <section className="s-block">
+          <Switch label="Notify when done" checked={prefs.notify} onChange={(v) => onPref({ notify: v })} />
+          <div className="s-help">Shows a message when a download finishes while this window is in the background.</div>
         </section>
 
         <section className="s-block">
