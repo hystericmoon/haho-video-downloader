@@ -1,13 +1,13 @@
 import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
 import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
-import { buildProbeArgs, parseProbe, formatDuration } from '../src/main/playlist.ts'
-import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText } from '../src/main/queue.ts'
+import { buildProbeArgs, parseProbe, formatDuration, estimateSizes } from '../src/main/playlist.ts'
+import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText, startOrder, applyOrder, moveWithin, settleOrder } from '../src/main/queue.ts'
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
 import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
 import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
 import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, salvagePlan, salvageArgs, salvageFinalName, isJobPartial, spawnOptions, jsRuntime, runtimeEnv, missingToolsMessage, browserOptions, effectiveBrowser, revealLabel, WIN_BROWSER_HINT } from '../src/main/platform.ts'
 import { avoidReserved } from '../src/main/args.ts'
-import { formatElapsed, formatBytes, qualityLabel } from '../src/main/format.ts'
+import { formatElapsed, formatBytes, qualityLabel, formatRate, displaySpeed } from '../src/main/format.ts'
 import { liveKind } from '../src/main/playlist.ts'
 import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -218,7 +218,7 @@ test('probe args and parsing', () => {
   const a = buildProbeArgs('https://x.y/p')
   assert.ok(has(a, '--flat-playlist') && has(a, '-J')); assert.equal(a.at(-1), 'https://x.y/p'); assert.equal(a.at(-2), '--')
   const v = parseProbe({ _type: 'video', title: 'T', thumbnail: 'https://t', extractor_key: 'Dailymotion', webpage_url_domain: 'dailymotion.com' }, 'https://x')
-  assert.deepEqual(v, { kind: 'video', title: 'T', thumbnail: 'https://t', site: 'Dailymotion', domain: 'dailymotion.com' })
+  assert.deepEqual(v, { kind: 'video', title: 'T', thumbnail: 'https://t', site: 'Dailymotion', domain: 'dailymotion.com', duration: null, sizes: {} })
   const p = parseProbe({ _type: 'playlist', title: 'List', extractor_key: 'YoutubeTab', webpage_url_domain: 'youtube.com', thumbnails: [{ url: 'https://p' }],
     entries: [{ id: 'a', title: 'A', duration: 61, thumbnails: [{ url: 'https://a1' }, { url: 'https://a2' }] }, null, { id: 'c', title: null, duration: null }] }, 'https://www.youtube.com/playlist?list=1')
   assert.equal(p.kind, 'playlist'); assert.equal(p.site, 'Youtube'); assert.equal(p.domain, 'youtube.com'); assert.equal(p.thumbnail, 'https://p')
@@ -279,7 +279,7 @@ test('batch rows are sorted: running, paused, waiting, failed or cancelled, done
 test('speed and time parsing', () => {
   assert.equal(parseSpeed('1.00MiB/s'), 1048576); assert.equal(parseSpeed('512.00KiB/s'), 524288); assert.equal(parseSpeed('2MB/s'), 2e6)
   assert.equal(parseSpeed(''), 0); assert.equal(parseSpeed('Unknown B/s'), 0)
-  assert.equal(formatSpeed(2.5 * 1048576), '2.50MiB/s'); assert.equal(formatSpeed(300 * 1024), '300KiB/s'); assert.equal(formatSpeed(0), '')
+  assert.equal(formatSpeed(2.5 * 1048576), '2.6 MB/s'); assert.equal(formatSpeed(300 * 1024), '307 KB/s'); assert.equal(formatSpeed(0), '')
   assert.equal(parseEta('00:12'), 12); assert.equal(parseEta('01:02:03'), 3723); assert.equal(parseEta(''), null); assert.equal(parseEta('Unknown'), null)
 })
 
@@ -553,4 +553,53 @@ test('salvage after a hard stop (Windows only)', () => {
   assert.equal(salvagePlan(['a.mp4.part'], { 'a.mp4.part': 3 }, '', 'mp4', 'win32'), null)
   assert.equal(salvageFinalName('/x/y/Name (1).webm', 'mp4'), 'Name (1).mp4')
   assert.ok(isJobPartial('Odd [x](1).mp4.part', 'Odd [x](1).mp4') && !isJobPartial('Odd [x](1).mp4', 'Odd [x](1).mp4'))
+})
+
+test('plain units for speed and size', () => {
+  assert.equal(formatRate(1.0e6), '1.0 MB/s'); assert.equal(formatRate(350_000), '350 KB/s'); assert.equal(formatRate(2.5e9), '2.5 GB/s'); assert.equal(formatRate(0), ''); assert.equal(formatRate(NaN), '')
+  assert.equal(displaySpeed('1.00MiB/s'), '1.0 MB/s'); assert.equal(displaySpeed('512.00KiB/s'), '524 KB/s'); assert.equal(displaySpeed('2MB/s'), '2.0 MB/s')
+  assert.equal(displaySpeed('Unknown B/s'), ''); assert.equal(displaySpeed(''), '')
+  assert.ok(!/iB/.test(displaySpeed('3.40GiB/s')))
+  assert.equal(formatBytes(84_000_000), '84 MB'); assert.equal(formatBytes(1_234_000_000), '1.2 GB'); assert.equal(formatBytes(950_000), '950 KB')
+})
+
+test('estimateSizes: best video up to the height plus best audio', () => {
+  const f = [
+    { vcodec: 'avc1', acodec: 'none', height: 2160, filesize: 400e6 },
+    { vcodec: 'vp9', acodec: 'none', height: 2160, filesize: 300e6 },
+    { vcodec: 'avc1', acodec: 'none', height: 1080, filesize_approx: 80e6 },
+    { vcodec: 'avc1', acodec: 'none', height: 720, filesize: 40e6 },
+    { vcodec: 'none', acodec: 'opus', filesize: 3e6 }, { vcodec: 'none', acodec: 'mp4a', filesize: 4e6 },
+    { vcodec: 'avc1', acodec: 'mp4a', height: 360, filesize: 15e6 }
+  ]
+  assert.deepEqual(estimateSizes(f), { best: 404e6, '4k': 404e6, '1080': 84e6, '720': 44e6, audio: 4e6 })
+  // No audio size known: video-only qualities have no estimate, audio is left out.
+  assert.deepEqual(estimateSizes([{ vcodec: 'avc1', acodec: 'none', height: 720, filesize: 40e6 }]), {})
+  // A combined format needs no audio. Nothing at or below a height means no size there.
+  assert.deepEqual(estimateSizes([{ vcodec: 'avc1', acodec: 'mp4a', height: 360, filesize: 15e6 }]), { best: 15e6, '4k': 15e6, '1080': 15e6, '720': 15e6 })
+  assert.deepEqual(estimateSizes([{ vcodec: 'avc1', acodec: 'mp4a', height: 1080, filesize: 50e6 }]), { best: 50e6, '4k': 50e6, '1080': 50e6 })
+  assert.deepEqual(estimateSizes(undefined), {}); assert.deepEqual(estimateSizes([null, 5, {}]), {})
+  assert.deepEqual(estimateSizes([{ vcodec: 'avc1', acodec: 'mp4a', height: 720 }]), {}, 'no size info')
+})
+
+test('parseProbe: video has length and sizes', () => {
+  const r = parseProbe({ title: 'T', duration: 252, extractor_key: 'Youtube', formats: [{ vcodec: 'avc1', acodec: 'mp4a', height: 720, filesize: 9e6 }] }, 'https://www.youtube.com/watch?v=x')
+  assert.equal(r.kind, 'video'); assert.equal(r.duration, 252); assert.equal(r.sizes.best, 9e6)
+  assert.equal(parseProbe({ title: 'T' }, 'https://x.com/a').duration, null)
+})
+
+test('queue order: applyOrder, moveWithin, settleOrder', () => {
+  assert.deepEqual(applyOrder(['a', 'b', 'c', 'd'], ['c', 'a']), ['c', 'a', 'b', 'd'])
+  assert.deepEqual(applyOrder(['a', 'b'], ['x', 'b', 'b', 'a']), ['b', 'a'], 'unknown and repeated ids are ignored')
+  assert.deepEqual(applyOrder(['a', 'b'], []), ['a', 'b'])
+  assert.deepEqual(startOrder(['d', 'c', 'b', 'a']), ['a', 'b', 'c', 'd'], 'the list is newest on top; the bottom starts first')
+  assert.deepEqual(applyOrder(['a', 'b', 'c', 'd'], startOrder(['d', 'b', 'c', 'a'])), ['a', 'c', 'b', 'd'])
+  const movable = (id) => id.startsWith('w')
+  const o = ['w1', 'r1', 'w2', 'w3', 'd1']
+  assert.deepEqual(moveWithin(o, 'w3', -1, movable), ['w1', 'r1', 'w3', 'w2', 'd1'])
+  assert.deepEqual(moveWithin(o, 'w3', -2, movable), ['w3', 'r1', 'w1', 'w2', 'd1'], 'jumps over a card that cannot move; it stays put')
+  assert.equal(moveWithin(o, 'w1', -1, movable), null); assert.equal(moveWithin(o, 'w3', 1, movable), null)
+  assert.equal(moveWithin(o, 'r1', 1, movable), null); assert.equal(moveWithin(o, 'zz', 1, movable), null)
+  assert.deepEqual(settleOrder(['w1', 'w2', 'r1', 'w3', 'd1'], o, movable), ['w1', 'r1', 'w2', 'w3', 'd1'])
+  assert.deepEqual(settleOrder(['w3', 'r1', 'w1', 'w2', 'd1'], o, movable), ['w3', 'r1', 'w1', 'w2', 'd1'])
 })

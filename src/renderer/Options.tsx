@@ -1,11 +1,44 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { validateCut } from '../main/args'
-import type { FileOptions, Quality } from './types'
+import { formatBytes } from '../main/format'
+import type { FileOptions, Quality, SizeTable } from './types'
 import { IChevron, Seg, Switch } from './ui'
 
-export const QUALITY_OPTIONS: { id: Quality; label: string }[] = [
-  { id: 'best', label: 'Best' }, { id: '4k', label: '4K' }, { id: '1080', label: '1080p' }, { id: '720', label: '720p' }, { id: 'audio', label: 'Audio' }
+export const QUALITY_OPTIONS: { id: Exclude<Quality, 'audio'>; label: string }[] = [
+  { id: 'best', label: 'Best' }, { id: '4k', label: '4K' }, { id: '1080', label: '1080p' }, { id: '720', label: '720p' }
 ]
+export const AUDIO_OPTIONS: { id: FileOptions['audioFormat']; label: string }[] = [{ id: 'mp3', label: 'MP3' }, { id: 'm4a', label: 'M4A' }, { id: 'flac', label: 'FLAC' }]
+
+// The video quality chosen last, so switching Audio and back brings it again (shared by the main screen and Settings).
+let lastVideo: Exclude<Quality, 'audio'> = 'best'
+
+// Video | Audio switch, then the quality pills (video) or the audio format pills (audio).
+// Both write to the same saved options. An old saved quality of "audio" opens in Audio mode.
+export function TypeQuality({ options, set, sizes, idp = '', audioPills = true }: {
+  options: FileOptions; set: (p: Partial<FileOptions>) => void; sizes?: SizeTable | null; idp?: string; audioPills?: boolean
+}) {
+  const reduce = useReducedMotion()
+  const audio = options.quality === 'audio'
+  if (options.quality !== 'audio') lastVideo = options.quality
+  return (
+    <>
+      <Seg id={`${idp}type`} small className="mini" label="Type" value={audio ? 'audio' : 'video'}
+        options={[{ id: 'video', label: 'Video' }, { id: 'audio', label: 'Audio' }]}
+        onChange={(v) => set({ quality: v === 'audio' ? 'audio' : lastVideo })} />
+      {!audio && (
+        <motion.div key="vq" initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }}>
+          <Seg id={`${idp}q`} label="Quality" value={options.quality as Exclude<Quality, 'audio'>}
+            options={QUALITY_OPTIONS.map((o) => ({ ...o, note: sizes?.[o.id] ? formatBytes(sizes[o.id]!) : undefined }))} onChange={(q) => set({ quality: q })} />
+        </motion.div>
+      )}
+      {audio && audioPills && (
+        <motion.div key="aq" initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }}>
+          <Seg id={`${idp}aq`} label="Audio format" value={options.audioFormat} options={AUDIO_OPTIONS} onChange={(v) => set({ audioFormat: v })} />
+        </motion.div>
+      )}
+    </>
+  )
+}
 
 export function summary(o: FileOptions): string {
   const p: string[] = [o.quality === 'audio' ? o.audioFormat.toUpperCase() : o.videoFormat.toUpperCase()]
@@ -24,8 +57,7 @@ export function OptionsFields({ options, set, idp = '' }: { options: FileOptions
     <div className="opt-inner">
       {audio
         ? <div className="opt-row"><span className="opt-label">Audio format</span>
-            <Seg id={`${idp}af`} small label="Audio format" value={options.audioFormat} onChange={(v) => set({ audioFormat: v })}
-              options={[{ id: 'mp3', label: 'MP3' }, { id: 'm4a', label: 'M4A' }, { id: 'flac', label: 'FLAC' }]} /></div>
+            <Seg id={`${idp}af`} small label="Audio format" value={options.audioFormat} onChange={(v) => set({ audioFormat: v })} options={AUDIO_OPTIONS} /></div>
         : <div className="opt-row"><span className="opt-label">Video format</span>
             <Seg id={`${idp}vf`} small label="Video format" value={options.videoFormat} onChange={(v) => set({ videoFormat: v })}
               options={[{ id: 'mp4', label: 'MP4' }, { id: 'mkv', label: 'MKV' }]} /></div>}

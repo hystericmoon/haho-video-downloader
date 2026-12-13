@@ -1,3 +1,5 @@
+import { formatRate } from './format.ts'
+
 // Pure queue helper: which waiting jobs should start now.
 export function pickToStart(states: string[], max: number): number[] {
   const running = states.filter((s) => s === 'running').length
@@ -56,8 +58,7 @@ export function parseSpeed(s: string): number {
   return Number.isFinite(n) ? n : 0
 }
 export function formatSpeed(bps: number): string {
-  if (!(bps > 0)) return ''
-  return bps >= 1048576 ? `${(bps / 1048576).toFixed(2)}MiB/s` : `${Math.max(1, Math.round(bps / 1024))}KiB/s`
+  return formatRate(bps)
 }
 // "01:02:03" or "00:12" -> seconds. null when unknown.
 export function parseEta(s: string): number | null {
@@ -96,4 +97,39 @@ export function summaryText(s: BatchSummary): string {
   if (s.failed) parts.push(`${s.failed} failed`)
   if (s.cancelled) parts.push(`${s.cancelled} cancelled`)
   return parts.join(' · ')
+}
+
+// ---- queue order ----
+// The list on screen shows the newest card on top and the oldest at the bottom, and waiting downloads start oldest first.
+// So the start order is the list from the bottom up: the waiting card nearest the bottom starts first.
+export const startOrder = (listTopFirst: string[]): string[] => [...listTopFirst].reverse()
+
+// The order the user chose (ids, first to start first). Ids that are listed come first in that order,
+// the others follow in their old order.
+export function applyOrder(current: string[], wanted: string[]): string[] {
+  const have = new Set(current)
+  const seen = new Set<string>()
+  const first = wanted.filter((id) => have.has(id) && !seen.has(id) && !!seen.add(id))
+  return [...first, ...current.filter((id) => !seen.has(id))]
+}
+
+// Moves one id by `delta` places inside the ids that can move. Others stay where they are.
+// Returns the new order, or null when the id cannot move that way.
+export function moveWithin(order: string[], id: string, delta: number, canMove: (id: string) => boolean): string[] | null {
+  const slots = order.map((x, i) => (canMove(x) ? i : -1)).filter((i) => i >= 0)
+  const from = slots.findIndex((i) => order[i] === id)
+  const to = from + delta
+  if (from < 0 || to < 0 || to >= slots.length) return null
+  const movable = slots.map((i) => order[i])
+  movable.splice(to, 0, movable.splice(from, 1)[0])
+  const out = [...order]
+  slots.forEach((i, k) => { out[i] = movable[k] })
+  return out
+}
+
+// After a free drag: cards that cannot move go back to their own places, the others fill the rest in the dragged order.
+export function settleOrder(order: string[], original: string[], canMove: (id: string) => boolean): string[] {
+  const movable = order.filter(canMove)
+  let k = 0
+  return original.map((id) => (canMove(id) ? movable[k++] : id))
 }

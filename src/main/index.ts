@@ -7,7 +7,7 @@ import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLi
 import { buildArgs, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, safeFolderName, siteFolderName, validateCut } from './args'
 import { buildProbeArgs, parseProbe } from './playlist'
 import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, salvagePlan, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
-import { clampParallel, groupState, itemNext, pickToStart } from './queue'
+import { applyOrder, clampParallel, groupState, itemNext, pickToStart, startOrder } from './queue'
 import type { ItemCmd, ItemState } from './queue'
 import { qualityLabel } from './format'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
@@ -489,6 +489,14 @@ function enqueue(p: EnqueueRequest): { ok: true } | { ok: false; error: string }
   return { ok: true }
 }
 
+// The user moved cards in the list (ids from the top of the list down). Waiting downloads start from the bottom up.
+function reorder(ids: string[]) {
+  const next = applyOrder([...jobs.keys()], startOrder(ids))
+  const copy = new Map(jobs)
+  jobs.clear()
+  for (const id of next) jobs.set(id, copy.get(id)!)
+}
+
 function controlGroup(j: Job, action: ItemCmd) {
   for (const it of [...j.items]) applyItem(j, it, action, false)
   refreshGroup(j)
@@ -567,6 +575,7 @@ app.whenReady().then(() => {
     return probe(p.id, p.url)
   })
   ipcMain.handle('enqueue', (_e, p: EnqueueRequest) => enqueue(p))
+  ipcMain.handle('reorder', (_e, ids: unknown) => { if (Array.isArray(ids) && ids.every((x) => typeof x === 'string')) reorder(ids.slice(0, 1000)) })
   ipcMain.handle('control', (_e, id: unknown, action: unknown) => {
     if (typeof id === 'string' && ['pause', 'resume', 'retry', 'cancel', 'remove', 'stop'].includes(action as string)) control(id, action as any)
   })

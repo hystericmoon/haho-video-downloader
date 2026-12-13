@@ -1,7 +1,7 @@
 // Pure helpers for the "is this a playlist?" probe.
 import { cookiesArgs } from './args.ts'
 import { isHttpUrl } from './parse.ts'
-import type { Browser, PlaylistItem, ProbeResult } from './types.ts'
+import type { Browser, PlaylistItem, ProbeResult, SizeTable } from './types.ts'
 
 export const PLAYLIST_CAP = 500
 
@@ -44,12 +44,43 @@ export function liveKind(j: J): '' | 'live' | 'upcoming' {
   return ''
 }
 
+const bytesOf = (f: J): number => {
+  for (const v of [f?.filesize, f?.filesize_approx]) if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+  return 0
+}
+
+// Estimated size of each quality from the formats yt-dlp lists: best video up to the height plus best audio.
+// A quality is left out when a size is not known.
+export function estimateSizes(formats: unknown): SizeTable {
+  const list: J[] = Array.isArray(formats) ? formats.filter((f) => f && typeof f === 'object') : []
+  const none = (c: unknown) => c === 'none'
+  const audioOnly = list.filter((f) => none(f.vcodec) && !none(f.acodec) && bytesOf(f) > 0)
+  const bestAudio = audioOnly.reduce((m, f) => Math.max(m, bytesOf(f)), 0)
+  const videos = list.filter((f) => !none(f.vcodec) && typeof f.height === 'number' && f.height > 0)
+  const out: SizeTable = {}
+  const forCap = (cap: number): number => {
+    const ok = videos.filter((f) => f.height <= cap)
+    if (!ok.length) return 0
+    const top = Math.max(...ok.map((f) => f.height))
+    // Among the tallest ones, the biggest with a known size.
+    const pick = ok.filter((f) => f.height === top && bytesOf(f) > 0).sort((a, b) => bytesOf(b) - bytesOf(a))[0]
+    if (!pick) return 0
+    return none(pick.acodec) ? (bestAudio ? bytesOf(pick) + bestAudio : 0) : bytesOf(pick)
+  }
+  for (const [k, cap] of [['best', Infinity], ['4k', 2160], ['1080', 1080], ['720', 720]] as const) {
+    const n = forCap(cap)
+    if (n > 0) out[k] = n
+  }
+  if (bestAudio > 0) out.audio = bestAudio
+  return out
+}
+
 // Turns the JSON from `yt-dlp --flat-playlist -J` into a result for the app.
 export function parseProbe(j: J, url: string): ProbeResult {
   const { site, domain } = siteInfo(j, url)
   if (j?._type !== 'playlist') {
     const live = liveKind(j ?? {})
-    return { kind: 'video', title: String(j?.title ?? ''), thumbnail: thumbOf(j ?? {}), site, domain, ...(live ? { live } : {}) }
+    return { kind: 'video', title: String(j?.title ?? ''), thumbnail: thumbOf(j ?? {}), site, domain, duration: typeof j?.duration === 'number' ? j.duration : null, sizes: estimateSizes(j?.formats), ...(live ? { live } : {}) }
   }
   // A channel can return its tabs as nested lists. Flatten one level.
   const raw: J[] = Array.isArray(j.entries) ? j.entries : []

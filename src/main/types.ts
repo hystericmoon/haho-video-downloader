@@ -56,8 +56,11 @@ export interface HistoryView extends HistoryEntry { exists: boolean }
 
 export interface PlaylistItem { index: number; id: string; title: string; duration: number | null; thumbnail: string; url: string }
 
+// Estimated file size in bytes for each quality. A key is missing when the size is not known.
+export type SizeTable = Partial<Record<'best' | '4k' | '1080' | '720' | 'audio', number>>
+
 export type ProbeResult =
-  | { kind: 'video'; title: string; thumbnail: string; site: string; domain: string; live?: 'live' | 'upcoming' }
+  | { kind: 'video'; title: string; thumbnail: string; site: string; domain: string; live?: 'live' | 'upcoming'; duration: number | null; sizes: SizeTable }
   | { kind: 'playlist'; title: string; thumbnail: string; site: string; domain: string; items: PlaylistItem[]; capped: boolean }
   | { kind: 'error'; message: string; fix?: Fix }
 

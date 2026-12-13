@@ -11,6 +11,7 @@ declare global {
       pickFolder(): Promise<string | null>
       probe(id: string, url: string): Promise<ProbeResult>
       enqueue(req: EnqueueRequest): Promise<{ ok: true } | { ok: false; error: string }>
+      reorder(ids: string[]): Promise<void>
       control(id: string, action: ControlAction): Promise<void>
       controlItem(id: string, index: number, action: ItemAction): Promise<void>
       revealInFinder(p: string): Promise<void>

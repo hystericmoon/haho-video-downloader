@@ -1,18 +1,18 @@
 import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
 
-export interface SegOption<T extends string> { id: T; label: string }
+export interface SegOption<T extends string> { id: T; label: string; note?: string } // note: small dim text after the label
 
 // Segmented control with a sliding selected pill.
-export function Seg<T extends string>({ id, label, value, options, onChange, small }: {
-  id: string; label: string; value: T; options: SegOption<T>[]; onChange: (v: T) => void; small?: boolean
+export function Seg<T extends string>({ id, label, value, options, onChange, small, className }: {
+  id: string; label: string; value: T; options: SegOption<T>[]; onChange: (v: T) => void; small?: boolean; className?: string
 }) {
   return (
-    <div className={`glass pill seg${small ? ' sm' : ''}`} role="radiogroup" aria-label={label} style={{ ['--n' as any]: options.length }}>
+    <div className={`glass pill seg${small ? ' sm' : ''}${className ? ` ${className}` : ''}`} role="radiogroup" aria-label={label} style={{ ['--n' as any]: options.length }}>
       {options.map((o) => (
         <button key={o.id} role="radio" aria-checked={value === o.id} className={value === o.id ? 'on' : ''} onClick={() => onChange(o.id)}>
           {value === o.id && <motion.span layoutId={`${id}-ind`} className="ind" transition={{ type: 'spring', stiffness: 380, damping: 26 }} />}
-          <span className="lbl">{o.label}</span>
+          <span className="lbl">{o.label}{o.note && <span className="sz"> · {o.note}</span>}</span>
         </button>
       ))}
     </div>
@@ -84,6 +84,7 @@ export const IPlay = () => <svg {...S}><path d="M7 4.5v15l12-7.5z" fill="current
 export const IRetry = () => <svg {...S}><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></svg>
 export const IClose = () => <svg {...S}><path d="M6 6l12 12M18 6L6 18" /></svg>
 export const IStop = () => <svg {...S}><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" /></svg>
+export const IGrip = () => <svg width={10} height={16} viewBox="0 0 10 16" fill="currentColor"><circle cx="2.5" cy="3" r="1.3" /><circle cx="7.5" cy="3" r="1.3" /><circle cx="2.5" cy="8" r="1.3" /><circle cx="7.5" cy="8" r="1.3" /><circle cx="2.5" cy="13" r="1.3" /><circle cx="7.5" cy="13" r="1.3" /></svg>
 export const IChevron = () => <svg {...S}><path d="M6 9l6 6 6-6" /></svg>
 export const IGear = () => <svg {...S} width={16} height={16}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
 export const IBack = () => <svg {...S}><path d="M15 6l-6 6 6 6" /></svg>

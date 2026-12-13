@@ -149,9 +149,9 @@ test('0b. main screen: top bar, empty history, layout', async () => {
 
 test('1. video 720p', { timeout: 180000 }, async () => {
   await page.click('[role=radio]:has-text("720p")')
-  assert.equal(await page.locator('[role=radio][aria-checked=true]').innerText(), '720p')
-  assert.equal(await page.locator('.seg .ind').count(), 1)
-  assert.equal(await page.locator('.seg [role=radio].on .ind').count(), 1, 'indicator sits in the selected pill')
+  assert.equal(await page.locator('main [role=radiogroup][aria-label="Quality"] [aria-checked=true]').innerText(), '720p')
+  assert.equal(await page.locator('main .seg .ind').count(), 2, 'one sliding pill in the Video/Audio switch and one in the quality pills')
+  assert.equal(await page.locator('main .seg [role=radio].on .ind').count(), 2, 'indicator sits in the selected pill')
   await submit(ZOO)
   const card = page.locator('.card').first()
   await card.waitFor()
@@ -181,8 +181,8 @@ test('1. video 720p', { timeout: 180000 }, async () => {
 
 test('2. audio mp3', { timeout: 180000 }, async () => {
   cleanFolder()
-  await page.click('[role=radio]:has-text("Audio")')
-  assert.equal(await page.locator('[role=radio][aria-checked=true]').innerText(), 'Audio')
+  await page.click('main [aria-label="Type"] [role=radio]:has-text("Audio")')
+  assert.equal(await page.locator('main [aria-label="Type"] [aria-checked=true]').innerText(), 'Audio')
   await submit(ZOO)
   const card = page.locator('.card').first()
   await card.locator('.check').waitFor({ timeout: 120000 })
@@ -217,6 +217,7 @@ test('4. not a link', async () => {
 test('5. cancel', { timeout: 120000 }, async () => {
   cleanFolder()
   await page.fill('input[aria-label="Video link"]', '')
+  await page.click('main [aria-label="Type"] [role=radio]:has-text("Video")')
   await page.click('[role=radio]:has-text("Best")')
   await submit(BBB)
   const card = page.locator('.card').first()
@@ -238,7 +239,7 @@ test('6. quality remembered after restart', async () => {
   await page.waitForTimeout(300)
   await app.close()
   await launch()
-  assert.equal(await page.locator('[role=radio][aria-checked=true]').innerText(), '1080p')
+  assert.equal(await page.locator('main [role=radiogroup][aria-label="Quality"] [aria-checked=true]').innerText(), '1080p')
 })
 
 // ---------------- part 1 features ----------------
@@ -250,9 +251,14 @@ const group = (name) => page.locator(`.panel [role=radiogroup][aria-label="${nam
 async function configure(c = {}) {
   const o = { ...DEFAULTS, ...c }
   await openSettings()
-  await group('Quality').getByRole('radio', { name: o.quality, exact: true }).click()
-  if (o.quality === 'Audio') await group('Audio format').getByRole('radio', { name: o.af, exact: true }).click()
-  else await group('Video format').getByRole('radio', { name: o.vf, exact: true }).click()
+  if (o.quality === 'Audio') {
+    await group('Type').getByRole('radio', { name: 'Audio', exact: true }).click()
+    await group('Audio format').getByRole('radio', { name: o.af, exact: true }).click()
+  } else {
+    await group('Type').getByRole('radio', { name: 'Video', exact: true }).click()
+    await group('Quality').getByRole('radio', { name: o.quality, exact: true }).click()
+    await group('Video format').getByRole('radio', { name: o.vf, exact: true }).click()
+  }
   await group('Subtitles').getByRole('radio', { name: o.subs, exact: true }).click()
   if (o.subs !== 'Off') await page.fill('#s-sublang', o.lang)
   for (const [label, want] of [['Add cover and details', o.extras], ['Skip sponsor parts (YouTube)', o.sponsor]]) {
@@ -270,12 +276,14 @@ test('7. options in Settings, validation and settings file', async () => {
   assert.equal(await page.locator('#opt-body').count(), 0)
   await openSettings()
   const labels = await group('Quality').locator('[role=radio]').allInnerTexts()
-  assert.deepEqual(labels, ['Best', '4K', '1080p', '720p', 'Audio'])
+  assert.deepEqual(labels, ['Best', '4K', '1080p', '720p'])
+  assert.deepEqual(await group('Type').locator('[role=radio]').allInnerTexts(), ['Video', 'Audio'])
   assert.deepEqual(await group('Video format').locator('[role=radio]').allInnerTexts(), ['MP4', 'MKV'])
   assert.deepEqual(await group('Subtitles').locator('[role=radio]').allInnerTexts(), ['Off', 'Save as file', 'Put inside video'])
-  await group('Quality').getByRole('radio', { name: 'Audio', exact: true }).click()
+  await group('Type').getByRole('radio', { name: 'Audio', exact: true }).click()
   assert.deepEqual(await group('Audio format').locator('[role=radio]').allInnerTexts(), ['MP3', 'M4A', 'FLAC'])
   assert.equal(await group('Video format').count(), 0)
+  await group('Type').getByRole('radio', { name: 'Video', exact: true }).click()
   await group('Quality').getByRole('radio', { name: '720p', exact: true }).click()
   assert.equal(await group('Video format').count(), 1)
   await group('Subtitles').getByRole('radio', { name: 'Save as file', exact: true }).click()
@@ -430,7 +438,7 @@ test('8b. batch: each video is its own download with its own buttons', { timeout
   assert.equal(await sumText(), '0 of 3 done · 1 downloading · 2 waiting')
   assert.ok(await card.locator('.sub-thumb img').count() >= 1, 'list thumbnails are shown')
   assert.equal(await card.locator('.sub.running .bar').count(), 1)
-  assert.match(await card.locator('.sub.running .sub-meta').innerText(), /MiB\/s/)
+  assert.match(await card.locator('.sub.running .sub-meta').innerText(), /1\.0 MB\/s/)
   // 2. Pause the running one. The next one takes its place and the paused one keeps its partial file.
   await row(i1).hover()
   await row(i1).locator('button[aria-label="Pause video"]').click()
@@ -503,6 +511,213 @@ test('8b. batch: each video is its own download with its own buttons', { timeout
   await P.waitForFunction(() => document.querySelectorAll('.card').length === 0)
   await x.close()
   rmSync(dir, { recursive: true, force: true })
+})
+
+// ---------------- preview, Video/Audio switch, reorder ----------------
+// A yt-dlp stand-in that counts probes and runs slow fake downloads. VD_FAKE_CANNED=1: probes answer from a canned file (no network),
+// otherwise they go to the real yt-dlp. The log gets "PROBE <url>" and "DL <url>" lines.
+function makeToolkit(dir) {
+  const f = join(dir, 'toolkit-yt-dlp')
+  writeFileSync(f, `#!/bin/bash
+[ "$1" = "--version" ] && { echo fake; exit 0; }
+[ "$1" = "--help" ] && exit 0
+url="\${@: -1}"; id="\${url##*v=}"
+if [[ " $* " == *" -J "* ]]; then
+  echo "PROBE $url" >> "$VD_FAKE_LOG"
+  if [ -n "$VD_FAKE_CANNED" ]; then
+    echo "{\\"_type\\":\\"video\\",\\"title\\":\\"Clip $id\\",\\"duration\\":252,\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"formats\\":[{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":2160,\\"filesize\\":900000000},{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":1080,\\"filesize\\":80000000},{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":720,\\"filesize\\":40000000},{\\"vcodec\\":\\"none\\",\\"acodec\\":\\"mp4a\\",\\"filesize\\":4000000}]}"
+    exit 0
+  fi
+  exec /opt/homebrew/bin/yt-dlp "$@"
+fi
+echo "DL $url" >> "$VD_FAKE_LOG"
+out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+final="\${out//%(title)s/Clip}"; final="\${final//%(ext)s/mp4}"; final="\${final//%%/%}"
+mkdir -p "$(dirname "$final")"
+echo "VDMETA {\\"title\\":\\"Clip $id\\",\\"thumbnail\\":\\"\\",\\"filename\\":\\"$final\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"playlist_index\\":null}"
+echo partial > "$final.part"
+trap 'exit 143' TERM INT
+n=\${VD_FAKE_STEPS:-28}
+for ((i=1;i<=n;i++)); do sleep 0.25; echo "VDPROG|$((i*100/n)).0%|1.00MiB/s|00:0$(( (n-i)/4 ))"; done
+mv "$final.part" "$final"
+echo "VDFILE $final"
+`)
+  chmodSync(f, 0o755)
+  return f
+}
+const logLines = (log) => { try { return readFileSync(log, 'utf8').split('\n').filter(Boolean) } catch { return [] } }
+const typeGroup = (P) => P.locator('main [role=radiogroup][aria-label="Type"]')
+const pills = (P) => P.locator('main [role=radiogroup][aria-label="Quality"] [role=radio]')
+
+test('8c. preview: title, length and sizes show before download, and Download does not probe again', { timeout: 240000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-prev-'))
+  const log = join(dir, 'log.txt')
+  const x = await launchExtra({ env: { VD_YTDLP: makeToolkit(dir), VD_FAKE_LOG: log, VD_FAKE_STEPS: '40' } })
+  const P = x.p
+  assert.equal(await P.locator('.preview').count(), 0, 'no preview for an empty field')
+  await P.fill('input[aria-label="Video link"]', 'hello world')
+  await P.waitForTimeout(700)
+  assert.equal(await P.locator('.preview').count(), 0, 'no preview for text that is not a link')
+  await P.fill('input[aria-label="Video link"]', ZOO)
+  assert.equal(await P.locator('.preview').count(), 0, 'nothing happens before the 400 ms pause')
+  await P.locator('.preview[aria-busy=true]').waitFor({ timeout: 5000 })
+  await P.waitForTimeout(350)
+  const skel = await P.locator('.preview').boundingBox()
+  await assertLayout('preview loading', P)
+  await shot2('preview-loading.png', P)
+  await P.locator('.preview .pv-title:has-text("Me at the zoo")').waitFor({ timeout: 120000 })
+  await P.waitForTimeout(400)
+  const done = await P.locator('.preview').boundingBox()
+  assert.equal(Math.round(done.height), Math.round(skel.height), 'skeleton and result have the same size')
+  assert.equal(Math.round(done.width), Math.round(skel.width))
+  assert.match(await P.locator('.preview .pv-len').innerText(), /^0:19$/)
+  assert.match(await P.locator('.preview .badge').innerText(), /youtube/i)
+  await P.locator('.preview .thumb img').waitFor({ timeout: 30000 })
+  const notes = await P.locator('main [aria-label="Quality"] .sz').allInnerTexts()
+  console.log('  sizes on pills:', notes.join(' | '))
+  assert.ok(notes.length >= 1 && notes.every((t) => /· \d+(\.\d)? (KB|MB|GB)$/.test(t.trim())), `size notes: ${notes}`)
+  assert.ok(!notes.some((t) => /iB/.test(t)))
+  await assertLayout('preview loaded', P)
+  await shot2('preview-loaded.png', P)
+  // Download uses the result of the preview.
+  await P.click('button.go')
+  await P.locator('.card').first().waitFor()
+  await P.waitForSelector('.card.running', { timeout: 60000 })
+  assert.equal(logLines(log).filter((l) => l.startsWith('PROBE')).length, 1, `probes: ${logLines(log)}`)
+  assert.ok(logLines(log).some((l) => l.startsWith('DL ')), 'the download started')
+  assert.equal(await P.inputValue('input[aria-label="Video link"]'), '')
+  await P.locator('.preview').waitFor({ state: 'detached', timeout: 3000 })
+  await P.locator('.card').first().locator('button[aria-label="Cancel download"]').click()
+  // Clearing the field removes the preview; a changed link cancels the running probe.
+  await P.fill('input[aria-label="Video link"]', BBB)
+  await P.locator('.preview[aria-busy=true]').waitFor({ timeout: 5000 })
+  await P.fill('input[aria-label="Video link"]', '')
+  await P.locator('.preview').waitFor({ state: 'detached', timeout: 3000 })
+  await P.waitForTimeout(600)
+  assert.equal(await P.locator('.preview').count(), 0)
+  await x.close()
+})
+
+test('8d. preview of a bad link shows the friendly message', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-prev-'))
+  const x = await launchExtra({ env: { VD_YTDLP: makeFake(dir), VD_FAKE_LOG: join(dir, 'log.txt'), VD_FAKE_MODE: 'cookies' } })
+  const P = x.p
+  await P.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=zzz')
+  await P.locator('.preview.error .error-text').waitFor({ timeout: 20000 })
+  const m = await P.locator('.preview.error .error-text').innerText()
+  assert.ok(m.length > 5 && m.length < 160 && !/ERROR|Traceback|Errno/.test(m), m)
+  assert.equal((await P.locator('.preview').boundingBox()).height, 84)
+  await x.close()
+})
+
+test('8e. Video / Audio switch changes the pills and the saved options', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-prev-'))
+  const log = join(dir, 'log.txt')
+  const x = await launchExtra({ settings: { options: { quality: '1080' } }, env: { VD_YTDLP: makeToolkit(dir), VD_FAKE_LOG: log, VD_FAKE_CANNED: '1' } })
+  const P = x.p
+  const saved = () => settingsFile(x.ud).options
+  assert.deepEqual(await typeGroup(P).locator('[role=radio]').allInnerTexts(), ['Video', 'Audio'])
+  assert.equal(await typeGroup(P).locator('[aria-checked=true]').innerText(), 'Video')
+  assert.deepEqual(await pills(P).allInnerTexts(), ['Best', '4K', '1080p', '720p'])
+  await P.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=aaa')
+  await P.locator('.preview .pv-title:has-text("Clip aaa")').waitFor({ timeout: 20000 })
+  assert.equal(await P.locator('.preview .pv-len').innerText(), '4:12')
+  assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 904 MB', '4K · 904 MB', '1080p · 84 MB', '720p · 44 MB'])
+  await assertLayout('video pills with sizes', P)
+  await typeGroup(P).getByRole('radio', { name: 'Audio', exact: true }).click()
+  await P.locator('main [aria-label="Audio format"]').waitFor()
+  assert.equal(await P.locator('main [aria-label="Quality"]').count(), 0)
+  assert.deepEqual(await P.locator('main [aria-label="Audio format"] [role=radio]').allInnerTexts(), ['MP3', 'M4A', 'FLAC'])
+  await P.locator('main [aria-label="Audio format"]').getByRole('radio', { name: 'FLAC', exact: true }).click()
+  await P.waitForTimeout(500)
+  assert.equal(saved().quality, 'audio'); assert.equal(saved().audioFormat, 'flac')
+  assert.match(await P.locator('.preview .pv-len').innerText(), /4:12 · 4\.0 MB audio/)
+  await assertLayout('audio mode', P)
+  await shot2('audio-mode.png', P)
+  // Settings shows the same state and writes to it.
+  await P.click('button[aria-label="Settings"]'); await P.locator('.panel').waitFor(); await P.waitForTimeout(450)
+  assert.equal(await sGroup('Type', P).locator('[aria-checked=true]').innerText(), 'Audio')
+  assert.equal(await sGroup('Audio format', P).locator('[aria-checked=true]').innerText(), 'FLAC')
+  await sGroup('Type', P).getByRole('radio', { name: 'Video', exact: true }).click()
+  await P.waitForTimeout(400)
+  assert.equal(await sGroup('Quality', P).locator('[aria-checked=true]').innerText(), '1080p', 'the video quality from before comes back')
+  await sGroup('Quality', P).getByRole('radio', { name: '720p', exact: true }).click()
+  await P.click('.panel .back'); await P.locator('.panel').waitFor({ state: 'detached' })
+  assert.equal(await typeGroup(P).locator('[aria-checked=true]').innerText(), 'Video')
+  assert.equal(await P.locator('main [aria-label="Quality"] [aria-checked=true]').innerText().then((t) => t.split(' ')[0]), '720p')
+  await P.waitForTimeout(400)
+  assert.equal(saved().quality, '720'); assert.equal(saved().audioFormat, 'flac')
+  // Audio mode downloads audio.
+  await typeGroup(P).getByRole('radio', { name: 'Audio', exact: true }).click()
+  await P.click('button.go')
+  await P.waitForSelector('.card.running', { timeout: 30000 })
+  const args = await x.a.evaluate(() => globalThis.__vdLastArgs)
+  assert.ok(args.includes('-x') && args[args.indexOf('--audio-format') + 1] === 'flac', args.join(' '))
+  await x.close()
+  // An old settings file with quality "audio" opens in Audio mode.
+  const y = await launchExtra({ settings: { quality: 'audio' } })
+  assert.equal(await typeGroup(y.p).locator('[aria-checked=true]').innerText(), 'Audio')
+  assert.equal(await y.p.locator('main [aria-label="Audio format"]').count(), 1)
+  await y.close()
+})
+
+test('8f. reorder waiting downloads by drag and by keyboard', { timeout: 180000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-order-'))
+  const log = join(dir, 'log.txt')
+  const x = await launchExtra({ settings: { maxParallel: 1 }, env: { VD_YTDLP: makeToolkit(dir), VD_FAKE_LOG: log, VD_FAKE_CANNED: '1', VD_FAKE_STEPS: '48' } })
+  const P = x.p
+  const link = (id) => `https://www.youtube.com/watch?v=${id}`
+  for (const id of ['aaa', 'bbb', 'ccc', 'ddd']) {
+    await P.fill('input[aria-label="Video link"]', link(id)); await P.click('button.go')
+    await P.locator(`.card:has(.title:text-is("Clip ${id}"))`).waitFor({ timeout: 20000 })
+  }
+  const card = (id) => P.locator(`.card:has(.title:text-is("Clip ${id}"))`)
+  const titles = () => P.locator('.card .title').allInnerTexts().then((l) => l.map((t) => t.replace('Clip ', '')))
+  await P.waitForSelector('.card.running')
+  await P.waitForTimeout(600)
+  // The rolling percent number is clipped to its own box, and speeds use plain units.
+  const pc = await P.locator('.card.running .percent').evaluate((e) => { const c = getComputedStyle(e); return [c.display, c.overflow, c.height, c.fontVariantNumeric] })
+  assert.ok(/flex/.test(pc[0]), `display ${pc[0]}`); assert.deepEqual(pc.slice(1), ['hidden', '16px', 'tabular-nums'])
+  assert.match(await P.locator('.card.running .meta').first().innerText(), /1\.0 MB\/s/)
+  // Newest on top. The first one runs, the others wait. Waiting cards start from the bottom up.
+  assert.deepEqual(await titles(), ['ddd', 'ccc', 'bbb', 'aaa'])
+  assert.deepEqual(await P.locator('.card').evaluateAll((l) => l.map((e) => e.className.includes('movable'))), [true, true, true, false], 'only waiting cards can move')
+  assert.equal(await card('aaa').locator('.grip').count(), 0, 'a running card has no handle')
+  // Drag: take ddd below ccc.
+  await card('ddd').hover()
+  const g = await card('ddd').locator('.grip').boundingBox()
+  assert.ok(g, 'handle shows on hover')
+  const cb = await card('ccc').boundingBox()
+  const gx = g.x + g.width / 2, gy = g.y + g.height / 2
+  await P.mouse.move(gx, gy); await P.mouse.down()
+  for (let i = 1; i <= 10; i++) { await P.mouse.move(gx, gy + (cb.height + 14) * i / 10); await P.waitForTimeout(30) }
+  await P.waitForTimeout(350)
+  await shot2('reorder-drag.png', P)
+  await assertLayout('during a drag', P)
+  await P.mouse.up()
+  await P.waitForTimeout(600)
+  assert.deepEqual(await titles(), ['ccc', 'ddd', 'bbb', 'aaa'], 'drag moved ddd below ccc')
+  await shot2('reordered.png', P)
+  // Keyboard: Alt+Up on bbb moves it up one place (it starts later); the announcement says where it is.
+  await card('bbb').focus()
+  await P.keyboard.press('Alt+ArrowUp')
+  await P.waitForTimeout(500)
+  assert.deepEqual(await titles(), ['ccc', 'bbb', 'ddd', 'aaa'])
+  assert.equal(await P.evaluate(() => document.activeElement?.getAttribute('data-card') !== null && document.activeElement.querySelector('.title').textContent), 'Clip bbb', 'focus stays on the moved card')
+  assert.match(await P.locator('main [aria-live=polite]').innerText(), /Number 2 of 3 to start/)
+  await P.keyboard.press('Alt+ArrowUp')
+  await P.waitForTimeout(400)
+  assert.deepEqual(await titles(), ['bbb', 'ccc', 'ddd', 'aaa'])
+  await P.keyboard.press('Alt+ArrowUp')
+  assert.match(await P.locator('main [aria-live=polite]').innerText(), /Already last/)
+  await P.keyboard.press('Alt+ArrowDown')
+  await P.waitForTimeout(400)
+  assert.deepEqual(await titles(), ['ccc', 'bbb', 'ddd', 'aaa'])
+  // The bottom waiting card (ddd) starts as soon as aaa is done.
+  await P.waitForFunction(() => document.querySelectorAll('.card.running').length === 1 && !/aaa/.test(document.querySelector('.card.running .title')?.textContent || ''), null, { timeout: 90000 })
+  const dl = logLines(log).filter((l) => l.startsWith('DL ')).map((l) => l.slice(-3))
+  assert.deepEqual(dl.slice(0, 2), ['aaa', 'ddd'], `start order: ${dl}`)
+  await x.close()
 })
 
 test('9. audio as M4A', { timeout: 180000 }, async () => {
@@ -652,7 +867,7 @@ test('15. options remembered after restart; window size', async () => {
   await app.close()
   await launch()
   await openSettings()
-  assert.equal(await group('Quality').locator('[aria-checked=true]').innerText(), 'Audio')
+  assert.equal(await group('Type').locator('[aria-checked=true]').innerText(), 'Audio')
   assert.equal(await group('Audio format').locator('[aria-checked=true]').innerText(), 'FLAC')
   assert.equal(await group('Subtitles').locator('[aria-checked=true]').innerText(), 'Save as file')
   assert.equal(await page.inputValue('#s-sublang'), 'all')
@@ -708,6 +923,7 @@ test('16. settings: open, close, values saved and kept after restart', async () 
   await sGroup('Catch copied links').getByRole('radio', { name: 'On', exact: true }).click()
   await page.locator('.panel [role=switch]:has-text("Update automatically")').click()
   // default options share state with the main screen
+  await sGroup('Type').getByRole('radio', { name: 'Video', exact: true }).click()
   await sGroup('Quality').getByRole('radio', { name: '1080p', exact: true }).click()
   await page.waitForTimeout(400)
   let st = settingsFile()
@@ -754,13 +970,13 @@ test('17. speed limit 1 MB/s is passed on and holds the speed down', { timeout: 
   const speeds = []
   for (let i = 0; i < 10; i++) {
     const t = await card.locator('.meta').first().innerText().catch(() => '')
-    const m = /([\d.]+)(KiB|MiB)\/s/.exec(t)
-    if (m) speeds.push(parseFloat(m[1]) * (m[2] === 'MiB' ? 1024 : 1))
+    const m = /([\d.]+) (KB|MB)\/s/.exec(t)
+    if (m) speeds.push(parseFloat(m[1]) * (m[2] === 'MB' ? 1000 : 1))
     await page.waitForTimeout(700)
   }
-  console.log('  speeds KiB/s:', speeds.map((x) => Math.round(x)).join(' '))
+  console.log('  speeds KB/s:', speeds.map((x) => Math.round(x)).join(' '))
   assert.ok(speeds.length >= 4, `speed samples: ${speeds.length}`)
-  assert.ok(Math.max(...speeds) <= 1.3 * 1024, `max speed ${Math.max(...speeds)} KiB/s is over the 1 MB/s limit`)
+  assert.ok(Math.max(...speeds) <= 1.3 * 1000, `max speed ${Math.max(...speeds)} KB/s is over the 1 MB/s limit`)
   await card.locator('button[aria-label="Cancel download"]').click()
   await card.locator('text=Cancelled').waitFor({ timeout: 15000 })
   await openSettings(); await sGroup('Speed limit').getByRole('radio', { name: 'Off', exact: true }).click(); await closeSettings()

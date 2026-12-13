@@ -1,7 +1,7 @@
 import { motion } from 'motion/react'
 import { browserOptions, isWin, WIN_BROWSER_HINT } from '../main/platform-ui'
 import type { Browser, FileOptions, Settings, SettingsPatch, SpeedLimit, ToolInfo } from './types'
-import { OptionsFields, QUALITY_OPTIONS } from './Options'
+import { OptionsFields, TypeQuality } from './Options'
 import { IBack, Seg, Stepper, Switch } from './ui'
 
 export type Prefs = Pick<Settings, 'maxParallel' | 'speedLimit' | 'browser' | 'catchLinks' | 'autoUpdate'>
@@ -46,7 +46,7 @@ export function SettingsPanel({ prefs, folder, options, tool, onPref, onOptions,
 
         <section className="s-block">
           <div className="s-top"><span className="s-label">Default options</span></div>
-          <Seg id="s-q" label="Quality" value={options.quality} options={QUALITY_OPTIONS} onChange={(q) => onOptions({ quality: q })} />
+          <TypeQuality options={options} set={onOptions} idp="s-" audioPills={false} />
           <OptionsFields options={options} set={onOptions} idp="s-" />
         </section>
 

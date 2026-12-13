@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { DEFAULT_OPTIONS, validateCut } from '../main/args'
 import { domainOf, linkFromDrop, shouldOfferLink } from '../main/link'
+import { isHttpUrl } from '../main/parse'
+import { moveWithin, settleOrder } from '../main/queue'
 import type { ControlAction, ItemAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
-import { Card, JobCard } from './Cards'
+import { Card, isMovable, JobCard } from './Cards'
 import { History } from './History'
-import { QUALITY_OPTIONS } from './Options'
+import { TypeQuality } from './Options'
+import { Preview } from './Preview'
+import type { PreviewState } from './Preview'
 import { SettingsPanel, Prefs } from './Settings'
 import { PlaylistSheet } from './Sheet'
-import { IGear, Nav, Seg } from './ui'
+import { IGear, Nav } from './ui'
 
 type Playlist = Extract<ProbeResult, { kind: 'playlist' }>
 type Tab = 'downloads' | 'history'
@@ -22,6 +26,7 @@ const DEFAULT_PREFS: Prefs = { maxParallel: 3, speedLimit: 0, browser: 'off', ca
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
 
 export default function App() {
+  const reduce = useReducedMotion()
   const [url, setUrl] = useState('')
   const [options, setOptionsState] = useState<FileOptions>(DEFAULT_OPTIONS)
   const [folder, setFolder] = useState('')
@@ -34,6 +39,14 @@ export default function App() {
   const [cards, setCards] = useState<Card[]>([])
   const [hint, setHint] = useState('')
   const [sheet, setSheet] = useState<{ data: Playlist; url: string } | null>(null)
+  const [preview, setPreview] = useState<PreviewState | null>(null)
+  const [announce, setAnnounce] = useState('')
+  const previewRef = useRef<PreviewState | null>(null)
+  previewRef.current = preview
+  // The one probe of the link in the field. Download takes it over instead of probing again.
+  const probeRef = useRef<{ link: string; pid: string; promise: Promise<ProbeResult> } | null>(null)
+  const probeIds = useRef(new Map<string, string>()) // card id -> id of the probe it uses
+  const refocus = useRef<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const cardsRef = useRef<Card[]>([])
   cardsRef.current = cards
@@ -44,6 +57,24 @@ export default function App() {
   const urlRef = useRef(url)
   urlRef.current = url
   const dismissed = useRef(new Set<string>())
+
+  // Check the link in the field 400 ms after typing stops. A new link cancels the running check.
+  useEffect(() => {
+    const link = url.trim()
+    if (!isHttpUrl(link)) { cancelProbe(); setPreview(null); return }
+    if (probeRef.current?.link === link) return
+    cancelProbe(); setPreview(null)
+    const t = setTimeout(() => {
+      setPreview({ link, kind: 'loading' })
+      probeLink(link).promise.then((r) => {
+        if (probeRef.current?.link !== link) return
+        if (r.kind === 'error') { probeRef.current = null; setPreview(r.message ? { link, kind: 'error', message: r.message, fix: r.fix } : null) }
+        else setPreview({ link, kind: 'ready', data: r })
+      })
+    }, 400)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url])
 
   const patchCard = useCallback((id: string, patch: Partial<Card>) => setCards((l) => l.map((c) => (c.id === id ? { ...c, ...patch } : c))), [])
 
@@ -73,8 +104,25 @@ export default function App() {
   }
 
   // Check the link, then either queue one video or open the playlist sheet.
+  const probeLink = (link: string) => {
+    if (probeRef.current?.link === link) return probeRef.current
+    cancelProbe()
+    const pid = crypto.randomUUID()
+    const p = { link, pid, promise: window.api.probe(pid, link) }
+    probeRef.current = p
+    return p
+  }
+  const cancelProbe = () => { const p = probeRef.current; probeRef.current = null; if (p) window.api.control(p.pid, 'cancel') }
+  // The card takes the probe of the preview (running or finished), or starts its own.
+  const takeProbe = (id: string, link: string) => {
+    const p = probeLink(link)
+    probeRef.current = null
+    probeIds.current.set(id, p.pid)
+    return p.promise
+  }
+
   const begin = async (id: string, link: string) => {
-    const r = await window.api.probe(id, link)
+    const r = await takeProbe(id, link)
     if (!cardsRef.current.some((c) => c.id === id)) return
     if (r.kind === 'error') { if (r.message) patchCard(id, { state: 'error', message: r.message, fix: r.fix ?? '' }); return }
     if (r.kind === 'playlist') {
@@ -97,6 +145,12 @@ export default function App() {
     const cut = validateCut(optionsRef.current.from, optionsRef.current.to)
     if (!cut.ok) { setHint(cut.error); setSettingsOpen(true); return }
     setHint('')
+    const known = previewRef.current
+    if (known?.link === link && known.kind === 'ready' && known.data.kind === 'playlist' && probeRef.current?.link === link) {
+      probeRef.current = null
+      setSheet({ data: known.data, url: link }); setUrl('')
+      return
+    }
     const id = crypto.randomUUID()
     setCards((l) => [blank(id, link), ...l])
     setUrl('')
@@ -139,6 +193,58 @@ export default function App() {
     else patchCard(id, { state: 'error', message: res.error })
   }
 
+  // ---- reorder: drag with the handle, or Alt+Up / Alt+Down on a focused card ----
+  const dragFrom = useRef<string[]>([])
+  const canMove = (id: string) => { const c = cardsRef.current.find((x) => x.id === id); return !!c && isMovable(c) }
+  const putOrder = (ids: string[]) => setCards((l) => ids.map((id) => l.find((c) => c.id === id)!).filter(Boolean))
+  const saveOrder = (ids: string[]) => { window.api.reorder(ids) }
+  // Waiting downloads start from the bottom up, so the lowest movable card starts first.
+  const place = (ids: string[], id: string) => {
+    const m = ids.filter(canMove), rank = m.length - m.indexOf(id)
+    return `Moved. ${rank === 1 ? 'Starts next' : `Number ${rank} of ${m.length} to start`}`
+  }
+  const moveCard = (id: string, delta: number) => {
+    const ids = cardsRef.current.map((c) => c.id)
+    const next = moveWithin(ids, id, delta, canMove)
+    if (!next) { const m = ids.filter(canMove); setAnnounce(delta < 0 ? `Already last of ${m.length} to start` : `Already first to start`); return }
+    refocus.current = id
+    putOrder(next); saveOrder(next); setAnnounce(place(next, id))
+  }
+  // While dragging, the card swaps with a neighbour as soon as its middle passes the neighbour's middle.
+  const dragCheck = (id: string, el: HTMLElement) => {
+    const ids = cardsRef.current.map((c) => c.id), i = ids.indexOf(id)
+    const mid = (r: DOMRect) => (r.top + r.bottom) / 2
+    const me = mid(el.getBoundingClientRect())
+    const neighbour = (k: number) => document.querySelector(`[data-card="${ids[k]}"]`)?.getBoundingClientRect()
+    const up = i > 0 ? neighbour(i - 1) : undefined, down = i < ids.length - 1 ? neighbour(i + 1) : undefined
+    let j = -1
+    if (up && me < mid(up)) j = i - 1
+    else if (down && me > mid(down)) j = i + 1
+    if (j < 0) return
+    const next = [...ids]; next.splice(i, 1); next.splice(j, 0, id)
+    putOrder(next)
+  }
+  const dragDone = () => {
+    const now = cardsRef.current.map((c) => c.id)
+    const orig = dragFrom.current
+    if (!orig.length) return
+    dragFrom.current = []
+    // Cards that cannot move go back to their own places.
+    const fixed = settleOrder(now, orig, canMove)
+    putOrder(fixed)
+    if (fixed.join() === orig.join()) return
+    saveOrder(fixed)
+    const moved = now.find((id, k) => id !== orig[k] && canMove(id))
+    if (moved) setAnnounce(place(fixed, moved))
+  }
+  // After a keyboard move the card keeps the focus.
+  useLayoutEffect(() => {
+    const id = refocus.current
+    if (!id) return
+    refocus.current = null
+    ;(document.querySelector(`[data-card="${id}"]`) as HTMLElement | null)?.focus()
+  }, [cards])
+
   const actions = {
     control: (id: string, a: ControlAction) => {
       const c = cardsRef.current.find((x) => x.id === id)
@@ -153,7 +259,14 @@ export default function App() {
         return items.length ? [{ ...c, items }] : []
       }))
     },
-    remove: (id: string) => { window.api.control(id, 'remove'); setCards((l) => l.filter((c) => c.id !== id)) },
+    move: (id: string, delta: number) => moveCard(id, delta),
+    dragStart: (id: string) => { dragFrom.current = cardsRef.current.map((c) => c.id); void id },
+    dragMove: (id: string, el: HTMLElement) => dragCheck(id, el),
+    dragEnd: () => dragDone(),
+    remove: (id: string) => {
+      const pid = probeIds.current.get(id)
+      if (pid) { window.api.control(pid, 'cancel'); probeIds.current.delete(id) }
+      window.api.control(id, 'remove'); setCards((l) => l.filter((c) => c.id !== id)) },
     toggle: (id: string) => setCards((l) => l.map((c) => (c.id === id ? { ...c, expanded: !c.expanded } : c))),
     wait: waitAndRecord
   }
@@ -272,7 +385,17 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          <Seg id="q" label="Quality" value={options.quality} options={QUALITY_OPTIONS} onChange={(q) => setOptions({ quality: q })} />
+          <AnimatePresence initial={false}>
+            {preview && (
+              <motion.div key="preview" className="preview-wrap" style={{ overflow: 'hidden' }} initial={reduce ? false : { opacity: 0, height: 0, marginTop: -14 }}
+                animate={{ opacity: 1, height: 'auto', marginTop: 0 }} exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0, marginTop: -14 }}
+                transition={{ duration: reduce ? 0 : 0.24, ease: [0.32, 0.72, 0, 1] }}>
+                <Preview state={preview} audio={options.quality === 'audio'} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <TypeQuality options={options} set={setOptions} sizes={preview?.kind === 'ready' && preview.data.kind === 'video' ? preview.data.sizes : null} />
 
           <div className="folder">Saves to <strong>{folderName}</strong> <button className="text-btn" onClick={change}>Change</button></div>
 
@@ -280,6 +403,7 @@ export default function App() {
 
           {cards.length === 0 && <div className="empty">Downloads show up here</div>}
           {finished.length > 0 && <div className="list-head"><button className="text-btn" onClick={clearFinished}>Clear finished</button></div>}
+          <div className="sr" role="status" aria-live="polite">{announce}</div>
           <ul className="list">
             <AnimatePresence initial={false}>
               {cards.map((c) => <JobCard key={c.id} c={c} a={actions} />)}

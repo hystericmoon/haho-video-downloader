@@ -1,24 +1,26 @@
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { formatBytes, formatElapsed } from '../main/format'
+import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'motion/react'
+import { useRef, useState } from 'react'
+import { displaySpeed, formatBytes, formatElapsed } from '../main/format'
 import { formatSpeed, sortRows, summarize, summaryText } from '../main/queue'
 import type { BatchSummary } from '../main/queue'
 import type { ControlAction, ItemAction, ItemView, JobView } from './types'
-import { Badge, IChevron, IClose, IconBtn, IPause, IPlay, IRetry, IStop } from './ui'
+import { Badge, IChevron, IClose, IconBtn, IGrip, IPause, IPlay, IRetry, IStop } from './ui'
 import { revealLabel } from '../main/platform-ui'
 
 export interface Card extends JobView { enqueued: boolean; expanded: boolean }
-export interface CardActions { control: (id: string, a: ControlAction) => void; controlItem: (id: string, index: number, a: ItemAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void }
+export interface CardActions { move: (id: string, delta: number) => void; dragStart: (id: string) => void; dragMove: (id: string, el: HTMLElement) => void; dragEnd: () => void; control: (id: string, a: ControlAction) => void; controlItem: (id: string, index: number, a: ItemAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void }
 
 const spring = { type: 'spring', stiffness: 420, damping: 34, mass: 0.8 } as const
 
 function Percent({ value }: { value: number }) {
   const reduce = useReducedMotion()
   const n = Math.round(value)
+  // A clipped box with a fixed height: the old number leaves upward and the new one comes in from below, inside the box.
   return (
     <span className="percent" aria-label={`${n} percent`}>
       <AnimatePresence mode="popLayout" initial={false}>
-        <motion.span key={n} initial={{ y: 6, opacity: 0, scale: 0.9 }} animate={{ y: 0, opacity: 1, scale: 1 }}
-          exit={{ y: -6, opacity: 0 }} transition={{ duration: reduce ? 0 : 0.18 }} style={{ display: 'inline-block' }}>{n}</motion.span>
+        <motion.span key={n} className="dig" initial={{ y: '100%', opacity: 0 }} animate={{ y: '0%', opacity: 1 }}
+          exit={{ y: '-100%', opacity: 0 }} transition={{ duration: reduce ? 0 : 0.18, ease: 'easeOut' }}>{n}</motion.span>
       </AnimatePresence>%
     </span>
   )
@@ -83,7 +85,7 @@ function Status({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary | nu
   if (c.state === 'paused') return <div className="row meta"><span>Paused</span>{c.percent > 0 && <Percent value={c.percent} />}</div>
   if (c.state === 'probing') return <div className="meta">Checking link</div>
   if (c.state === 'running') {
-    const left = [c.speed, c.eta && `${c.eta} left`].filter(Boolean).join(' · ')
+    const left = [displaySpeed(c.speed), c.eta && `${c.eta} left`].filter(Boolean).join(' · ')
     return <div className="row meta"><span>{left || 'Starting'}</span><Percent value={c.percent} /></div>
   }
   if (c.state === 'done') return (
@@ -124,7 +126,7 @@ function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
   const reduce = useReducedMotion()
   const st = it.status
   const act = (x: ItemAction) => () => a.controlItem(c.id, it.index, x)
-  const left = st === 'running' ? [it.speed, it.eta && `${it.eta} left`].filter(Boolean).join(' · ') || 'Starting'
+  const left = st === 'running' ? [displaySpeed(it.speed), it.eta && `${it.eta} left`].filter(Boolean).join(' · ') || 'Starting'
     : st === 'waiting' ? 'Waiting' : st === 'paused' ? 'Paused' : st === 'cancelled' ? 'Cancelled' : ''
   return (
     <motion.li layout={reduce ? false : 'position'} className={`sub ${st}`}
@@ -152,8 +154,15 @@ function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
   )
 }
 
+// Waiting and paused cards can be moved. Running, finished and failed ones stay where they are.
+export const isMovable = (c: Card) => c.enqueued && (c.state === 'waiting' || c.state === 'paused')
+
 export function JobCard({ c, a }: { c: Card; a: CardActions }) {
   const reduce = useReducedMotion()
+  const controls = useDragControls()
+  const el = useRef<HTMLLIElement>(null)
+  const movable = isMovable(c)
+  const [dragging, setDragging] = useState(false)
   const group = c.kind === 'playlist'
   const sum = group ? summarize(c.items) : null
   const percent = sum ? sum.percent : c.percent
@@ -161,10 +170,17 @@ export function JobCard({ c, a }: { c: Card; a: CardActions }) {
   const title = c.title || (c.state === 'error' ? 'Could not download' : 'Getting video details')
   const err = c.state === 'error'
   return (
-    <motion.li layout="position" className={`card ${c.state}${group ? ' group' : ''}`}
+    <motion.li ref={el} layout="position" data-card={c.id} className={`card ${c.state}${group ? ' group' : ''}${movable ? ' movable' : ''}${dragging ? ' dragging' : ''}`}
+      tabIndex={movable ? 0 : undefined} aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+      onKeyDown={movable ? (e) => {
+        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !(e.target as HTMLElement).closest('input')) { e.preventDefault(); a.move(c.id, e.key === 'ArrowUp' ? -1 : 1) }
+      } : undefined}
+      drag={movable ? 'y' : false} dragListener={false} dragControls={controls} dragSnapToOrigin dragElastic={0} dragMomentum={false}
+      onDragStart={() => { setDragging(true); a.dragStart(c.id) }} onDrag={() => el.current && a.dragMove(c.id, el.current)} onDragEnd={() => { setDragging(false); a.dragEnd() }}
       initial={{ opacity: 0, y: -14, filter: 'blur(6px)' }}
       animate={err ? { opacity: 1, y: 0, filter: 'blur(0px)', x: [0, -6, 6, -4, 4, 0] } : { opacity: 1, y: 0, filter: 'blur(0px)', x: 0 }}
       exit={{ opacity: 0, scale: 0.96, filter: 'blur(4px)' }} transition={{ ...spring, x: { duration: 0.4 } }}>
+      {movable && <span className="grip" aria-hidden="true" onPointerDown={(e) => { e.preventDefault(); controls.start(e) }}><IGrip /></span>}
       <div className="card-main">
         <div className="thumb">{c.thumbnail ? <img src={c.thumbnail} alt="" draggable={false} /> : <div className="thumb-empty" />}</div>
         <div className="body">

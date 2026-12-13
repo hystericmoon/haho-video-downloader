@@ -18,6 +18,7 @@ const api = {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pickFolder'),
   probe: (id: string, url: string): Promise<ProbeResult> => ipcRenderer.invoke('probe', { id, url }),
   enqueue: (req: EnqueueRequest): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('enqueue', req),
+  reorder: (ids: string[]): Promise<void> => ipcRenderer.invoke('reorder', ids),
   control: (id: string, action: ControlAction): Promise<void> => ipcRenderer.invoke('control', id, action),
   controlItem: (id: string, index: number, action: ItemAction): Promise<void> => ipcRenderer.invoke('controlItem', id, index, action),
   revealInFinder: (p: string): Promise<void> => ipcRenderer.invoke('revealInFinder', p),

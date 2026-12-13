@@ -9,11 +9,27 @@ export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0 MB'
   if (n < 1e6) return `${Math.max(1, Math.round(n / 1e3))} KB`
   if (n < 1e9) return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`
-  return `${(n / 1e9).toFixed(2)} GB`
+  return `${(n / 1e9).toFixed(1)} GB`
 }
 
 export function qualityLabel(o: { quality: string; videoFormat: string; audioFormat: string }, live = false): string {
   if (live) return 'Live recording'
   const q = o.quality === 'best' ? 'Best' : o.quality === '4k' ? '4K' : o.quality === 'audio' ? '' : `${o.quality}p`
   return o.quality === 'audio' ? `Audio ${o.audioFormat.toUpperCase()}` : `${q} ${o.videoFormat.toUpperCase()}`
+}
+
+// Speed in plain units: "1.0 MB/s", "350 KB/s". Empty when unknown.
+export function formatRate(bps: number): string {
+  if (!(bps > 0)) return ''
+  if (bps < 1e6) return `${Math.max(1, Math.round(bps / 1e3))} KB/s`
+  if (bps < 1e9) return `${(bps / 1e6).toFixed(1)} MB/s`
+  return `${(bps / 1e9).toFixed(1)} GB/s`
+}
+
+const RATE_UNITS: Record<string, number> = { b: 1, kib: 1024, mib: 1048576, gib: 1073741824, kb: 1e3, mb: 1e6, gb: 1e9 }
+// A speed text from yt-dlp ("1.50MiB/s") in plain units ("1.6 MB/s"). Unknown text gives "".
+export function displaySpeed(s: string): string {
+  const m = /^\s*([\d.]+)\s*([kmg]?i?b)\/s\s*$/i.exec(s || '')
+  const n = m ? parseFloat(m[1]) * (RATE_UNITS[m[2].toLowerCase()] ?? 0) : 0
+  return formatRate(n)
 }
