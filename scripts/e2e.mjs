@@ -1721,3 +1721,31 @@ test('31. app update: download, check, ready chip, Later, Settings, bad checksum
     assert.ok(hits.includes('/release.json'))
   } finally { server.close(); rmSync(work, { recursive: true, force: true }) }
 })
+
+test('26. top bar fade: list scrolls under it, buttons stay readable and clickable', { timeout: 180000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-topbar-'))
+  const x = await launchExtra({ settings: { maxParallel: 1 }, env: { VD_YTDLP: makeToolkit(dir), VD_FAKE_LOG: join(dir, 'log.txt'), VD_FAKE_CANNED: '1', VD_FAKE_STEPS: '200' } })
+  const P = x.p
+  for (const id of ['a1', 'b2', 'c3', 'd4', 'e5', 'f6', 'g7']) {
+    await P.fill('input[aria-label="Video link"]', `https://www.youtube.com/watch?v=${id}`); await P.click('button.go')
+    await P.locator(`.card:has(.title:text-is("Clip ${id}"))`).waitFor({ timeout: 20000 })
+  }
+  await P.waitForTimeout(600)
+  const over = await P.locator('main').evaluate((m) => { m.scrollTop = 150; return m.scrollHeight - m.clientHeight })
+  assert.ok(over > 150, `list is long enough to scroll (${over})`)
+  await P.waitForTimeout(300)
+  assert.ok(await P.locator('main').evaluate((m) => m.scrollTop) > 100, 'list is scrolled')
+  const bf = await P.locator('.topbar').evaluate((e) => { const c = getComputedStyle(e, '::before'); return { f: c.backdropFilter || c.webkitBackdropFilter, pe: c.pointerEvents } })
+  assert.ok(bf.f && bf.f !== 'none', `backdrop-filter: ${bf.f}`)
+  assert.equal(bf.pe, 'none')
+  await shot2('topbar-scrolled.png', P); await shot1('topbar-scrolled.png')
+  // nav tabs and gear are the top element at their centres (nothing blocks them)
+  for (const sel of ['.nav [role=tab]:nth-child(1)', '.nav [role=tab]:last-of-type', 'button[aria-label="Settings"]']) {
+    const ok = await P.locator(sel).first().evaluate((e) => { const r = e.getBoundingClientRect(); const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return e === t || e.contains(t) })
+    assert.ok(ok, `${sel} is not blocked`)
+  }
+  await P.locator('button[aria-label="Settings"]').click()
+  await P.locator('.panel').waitFor()
+  await P.click('.panel .back'); await P.locator('.panel').waitFor({ state: 'detached' })
+  await x.close()
+})

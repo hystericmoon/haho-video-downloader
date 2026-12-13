@@ -10,6 +10,11 @@ button { cursor: pointer; border: 0; background: none; }
 .glows { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
 .topbar { position: absolute; top: 0; left: 0; right: 0; height: 56px; display: flex; align-items: center; justify-content: center; -webkit-app-region: drag; z-index: 5; }
 .topbar > * { -webkit-app-region: no-drag; }
+/* Soft frosted fade behind the top bar, so buttons stay readable when the list scrolls under it (Mac and Windows). */
+.topbar::before { content: ''; position: absolute; inset: 0 0 -14px 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(20,20,22,.88), rgba(20,20,22,0));
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
 .nav { display: grid; grid-template-columns: repeat(var(--n, 2), 1fr); padding: 3px; position: relative; width: 220px; }
 .nav button { position: relative; height: 30px; border-radius: 999px; color: rgba(255,255,255,.6); transition: color .2s; font-size: 13px; }
 .nav button.on { color: #fff; }

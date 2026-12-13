@@ -605,7 +605,7 @@ function createWindow() {
     width: 560, height: 720, minWidth: 520, minHeight: 640, resizable: true,
     backgroundColor: '#141416',
     ...(isWin(process.platform)
-      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#141416', symbolColor: '#ffffff', height: 56 }, icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.ico') }
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 56 }, icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.ico') }
       : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 16 } }),
     webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   })
