@@ -18,6 +18,14 @@ export function qualityLabel(o: { quality: string; videoFormat: string; audioFor
   return o.quality === 'audio' ? `Audio ${o.audioFormat.toUpperCase()}` : `${q} ${o.videoFormat.toUpperCase()}`
 }
 
+// 1 -> "1st", 2 -> "2nd", 11 -> "11th".
+export function ordinal(n: number): string {
+  const t = n % 100, s = t >= 11 && t <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'
+  return `${n}${s}`
+}
+// Place of a waiting download: "Next", "2nd in line".
+export const placeLabel = (n: number): string => (n <= 1 ? 'Next' : `${ordinal(n)} in line`)
+
 // Speed in plain units: "1.0 MB/s", "350 KB/s". Empty when unknown.
 export function formatRate(bps: number): string {
   if (!(bps > 0)) return ''

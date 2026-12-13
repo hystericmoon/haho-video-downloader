@@ -60,7 +60,7 @@ export interface PlaylistItem { index: number; id: string; title: string; durati
 export type SizeTable = Partial<Record<'best' | '4k' | '1080' | '720' | 'audio', number>>
 
 export type ProbeResult =
-  | { kind: 'video'; title: string; thumbnail: string; site: string; domain: string; live?: 'live' | 'upcoming'; duration: number | null; sizes: SizeTable }
+  | { kind: 'video'; title: string; thumbnail: string; site: string; domain: string; live?: 'live' | 'upcoming'; duration: number | null; sizes: SizeTable; maxHeight: number | null }
   | { kind: 'playlist'; title: string; thumbnail: string; site: string; domain: string; items: PlaylistItem[]; capped: boolean }
   | { kind: 'error'; message: string; fix?: Fix }
 

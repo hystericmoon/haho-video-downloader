@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'motion/react'
 import { useRef, useState } from 'react'
-import { displaySpeed, formatBytes, formatElapsed } from '../main/format'
+import { displaySpeed, formatBytes, formatElapsed, placeLabel } from '../main/format'
 import { formatSpeed, sortRows, summarize, summaryText } from '../main/queue'
 import type { BatchSummary } from '../main/queue'
 import type { ControlAction, ItemAction, ItemView, JobView } from './types'
@@ -67,7 +67,7 @@ function Bar({ value, paused }: { value: number; paused?: boolean }) {
   return <div className={`bar${paused ? ' paused' : ''}`}><motion.div className="fill" initial={false} animate={{ width: `${value}%` }} transition={{ duration: reduce ? 0 : 0.35, ease: 'easeOut' }} /></div>
 }
 
-function Status({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary | null }) {
+function Status({ c, a, sum, place }: { c: Card; a: CardActions; sum: BatchSummary | null; place?: number }) {
   if (sum) return <GroupStatus c={c} a={a} sum={sum} />
   if (c.state === 'upcoming') return (
     <div className="row meta"><span>Starts later</span>
@@ -81,7 +81,7 @@ function Status({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary | nu
       <button className="pill-btn stop" onClick={() => a.control(c.id, 'stop')}>Stop recording</button>
     </div>
   )
-  if (c.state === 'waiting') return <div className="meta">Waiting</div>
+  if (c.state === 'waiting') return <div className="meta">{place ? `Waiting · ${placeLabel(place)}` : 'Waiting'}</div>
   if (c.state === 'paused') return <div className="row meta"><span>Paused</span>{c.percent > 0 && <Percent value={c.percent} />}</div>
   if (c.state === 'probing') return <div className="meta">Checking link</div>
   if (c.state === 'running') {
@@ -157,7 +157,7 @@ function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
 // Waiting and paused cards can be moved. Running, finished and failed ones stay where they are.
 export const isMovable = (c: Card) => c.enqueued && (c.state === 'waiting' || c.state === 'paused')
 
-export function JobCard({ c, a }: { c: Card; a: CardActions }) {
+export function JobCard({ c, a, place }: { c: Card; a: CardActions; place?: number }) {
   const reduce = useReducedMotion()
   const controls = useDragControls()
   const el = useRef<HTMLLIElement>(null)
@@ -194,7 +194,7 @@ export function JobCard({ c, a }: { c: Card; a: CardActions }) {
               {c.expanded ? 'Hide videos' : 'Show videos'} <motion.span className="chev" animate={{ rotate: c.expanded ? 180 : 0 }} transition={{ duration: reduce ? 0 : 0.2 }}><IChevron /></motion.span></button>}
           </div>
           {showBar && <Bar value={percent} paused={c.state === 'paused'} />}
-          <Status c={c} a={a} sum={sum} />
+          <Status c={c} a={a} sum={sum} place={place} />
         </div>
       </div>
       {group && (

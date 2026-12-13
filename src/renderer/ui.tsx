@@ -1,7 +1,7 @@
 import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
 
-export interface SegOption<T extends string> { id: T; label: string; note?: string } // note: small dim text after the label
+export interface SegOption<T extends string> { id: T; label: string; note?: string; dim?: boolean; hint?: string } // note: small dim text after the label
 
 // Segmented control with a sliding selected pill.
 export function Seg<T extends string>({ id, label, value, options, onChange, small, className }: {
@@ -10,7 +10,7 @@ export function Seg<T extends string>({ id, label, value, options, onChange, sma
   return (
     <div className={`glass pill seg${small ? ' sm' : ''}${className ? ` ${className}` : ''}`} role="radiogroup" aria-label={label} style={{ ['--n' as any]: options.length }}>
       {options.map((o) => (
-        <button key={o.id} role="radio" aria-checked={value === o.id} className={value === o.id ? 'on' : ''} onClick={() => onChange(o.id)}>
+        <button key={o.id} role="radio" aria-checked={value === o.id} className={`${value === o.id ? 'on' : ''}${o.dim ? ' dim' : ''}`} title={o.hint} aria-description={o.hint} onClick={() => onChange(o.id)}>
           {value === o.id && <motion.span layoutId={`${id}-ind`} className="ind" transition={{ type: 'spring', stiffness: 380, damping: 26 }} />}
           <span className="lbl">{o.label}{o.note && <span className="sz"> · {o.note}</span>}</span>
         </button>

@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { validateCut } from '../main/args'
 import { formatBytes } from '../main/format'
+import { pillHints } from '../main/playlist'
 import type { FileOptions, Quality, SizeTable } from './types'
 import { IChevron, Seg, Switch } from './ui'
 
@@ -14,12 +15,13 @@ let lastVideo: Exclude<Quality, 'audio'> = 'best'
 
 // Video | Audio switch, then the quality pills (video) or the audio format pills (audio).
 // Both write to the same saved options. An old saved quality of "audio" opens in Audio mode.
-export function TypeQuality({ options, set, sizes, idp = '', audioPills = true }: {
-  options: FileOptions; set: (p: Partial<FileOptions>) => void; sizes?: SizeTable | null; idp?: string; audioPills?: boolean
+export function TypeQuality({ options, set, sizes, maxHeight = null, idp = '', audioPills = true }: {
+  options: FileOptions; set: (p: Partial<FileOptions>) => void; sizes?: SizeTable | null; maxHeight?: number | null; idp?: string; audioPills?: boolean
 }) {
   const reduce = useReducedMotion()
   const audio = options.quality === 'audio'
   if (options.quality !== 'audio') lastVideo = options.quality
+  const hints = sizes ? pillHints(sizes, maxHeight) : null
   return (
     <>
       <Seg id={`${idp}type`} small className="mini" label="Type" value={audio ? 'audio' : 'video'}
@@ -28,7 +30,10 @@ export function TypeQuality({ options, set, sizes, idp = '', audioPills = true }
       {!audio && (
         <motion.div key="vq" initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }}>
           <Seg id={`${idp}q`} label="Quality" value={options.quality as Exclude<Quality, 'audio'>}
-            options={QUALITY_OPTIONS.map((o) => ({ ...o, note: sizes?.[o.id] ? formatBytes(sizes[o.id]!) : undefined }))} onChange={(q) => set({ quality: q })} />
+            options={QUALITY_OPTIONS.map((o) => {
+              const dim = !!hints && (hints.dim as string[]).includes(o.id)
+              return { ...o, note: hints?.sizes[o.id] ? formatBytes(hints.sizes[o.id]!) : undefined, dim, hint: dim ? `This video has no ${o.label}. You get the best available.` : undefined }
+            })} onChange={(q) => set({ quality: q })} />
         </motion.div>
       )}
       {audio && audioPills && (

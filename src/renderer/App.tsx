@@ -4,6 +4,7 @@ import { DEFAULT_OPTIONS, validateCut } from '../main/args'
 import { domainOf, linkFromDrop, shouldOfferLink } from '../main/link'
 import { isHttpUrl } from '../main/parse'
 import { moveWithin, settleOrder } from '../main/queue'
+import { placeLabel } from '../main/format'
 import type { ControlAction, ItemAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
 import { Card, isMovable, JobCard } from './Cards'
 import { History } from './History'
@@ -152,7 +153,7 @@ export default function App() {
       return
     }
     const id = crypto.randomUUID()
-    setCards((l) => [blank(id, link), ...l])
+    setCards((l) => [...l, blank(id, link)])
     setUrl('')
     begin(id, link)
   }
@@ -186,7 +187,7 @@ export default function App() {
       ...blank(id, link), kind: 'playlist', state: 'waiting', title: data.title, thumbnail: data.thumbnail, site: data.site, domain: data.domain, expanded: true,
       items: items.map((i) => ({ index: i.index, id: i.id, title: i.title, duration: i.duration, thumbnail: i.thumbnail, status: 'waiting' as const, percent: 0, speed: '', eta: '', path: '', message: '' }))
     }
-    setCards((l) => [card, ...l])
+    setCards((l) => [...l, card])
     setUrl('')
     const res = await window.api.enqueue({ id, url: link, options: optionsRef.current, playlist: { title: data.title, indexes: items.map((i) => i.index), ids: items.map((i) => i.id), urls: items.map((i) => i.url) } })
     if (res.ok) patchCard(id, { enqueued: true })
@@ -195,20 +196,22 @@ export default function App() {
 
   // ---- reorder: drag with the handle, or Alt+Up / Alt+Down on a focused card ----
   const dragFrom = useRef<string[]>([])
+  const dragId = useRef('')
   const canMove = (id: string) => { const c = cardsRef.current.find((x) => x.id === id); return !!c && isMovable(c) }
   const putOrder = (ids: string[]) => setCards((l) => ids.map((id) => l.find((c) => c.id === id)!).filter(Boolean))
   const saveOrder = (ids: string[]) => { window.api.reorder(ids) }
-  // Waiting downloads start from the bottom up, so the lowest movable card starts first.
-  const place = (ids: string[], id: string) => {
-    const m = ids.filter(canMove), rank = m.length - m.indexOf(id)
-    return `Moved. ${rank === 1 ? 'Starts next' : `Number ${rank} of ${m.length} to start`}`
+  // Waiting downloads start from the top down: the first waiting card is next.
+  const waitingIds = (ids: string[]) => ids.filter((id) => { const c = cardsRef.current.find((x) => x.id === id); return !!c && c.enqueued && c.state === 'waiting' })
+  const place = (ids: string[], id: string, dir: 'up' | 'down') => {
+    const r = waitingIds(ids).indexOf(id) + 1
+    return `Moved ${dir}.${r ? ` ${r === 1 ? 'Starts next' : placeLabel(r)}.` : ''}`
   }
   const moveCard = (id: string, delta: number) => {
     const ids = cardsRef.current.map((c) => c.id)
     const next = moveWithin(ids, id, delta, canMove)
-    if (!next) { const m = ids.filter(canMove); setAnnounce(delta < 0 ? `Already last of ${m.length} to start` : `Already first to start`); return }
+    if (!next) { setAnnounce(delta < 0 ? 'Already first in line.' : 'Already last in line.'); return }
     refocus.current = id
-    putOrder(next); saveOrder(next); setAnnounce(place(next, id))
+    putOrder(next); saveOrder(next); setAnnounce(place(next, id, delta < 0 ? 'up' : 'down'))
   }
   // While dragging, the card swaps with a neighbour as soon as its middle passes the neighbour's middle.
   const dragCheck = (id: string, el: HTMLElement) => {
@@ -234,8 +237,8 @@ export default function App() {
     putOrder(fixed)
     if (fixed.join() === orig.join()) return
     saveOrder(fixed)
-    const moved = now.find((id, k) => id !== orig[k] && canMove(id))
-    if (moved) setAnnounce(place(fixed, moved))
+    const moved = dragId.current
+    if (moved) setAnnounce(place(fixed, moved, fixed.indexOf(moved) < orig.indexOf(moved) ? 'up' : 'down'))
   }
   // After a keyboard move the card keeps the focus.
   useLayoutEffect(() => {
@@ -260,7 +263,7 @@ export default function App() {
       }))
     },
     move: (id: string, delta: number) => moveCard(id, delta),
-    dragStart: (id: string) => { dragFrom.current = cardsRef.current.map((c) => c.id); void id },
+    dragStart: (id: string) => { dragFrom.current = cardsRef.current.map((c) => c.id); dragId.current = id },
     dragMove: (id: string, el: HTMLElement) => dragCheck(id, el),
     dragEnd: () => dragDone(),
     remove: (id: string) => {
@@ -270,6 +273,16 @@ export default function App() {
     toggle: (id: string) => setCards((l) => l.map((c) => (c.id === id ? { ...c, expanded: !c.expanded } : c))),
     wait: waitAndRecord
   }
+  const line = cards.filter((c) => c.enqueued && c.state === 'waiting').map((c) => c.id)
+  // A new card is added at the bottom: scroll it into view.
+  const count = useRef(0)
+  useEffect(() => {
+    if (cards.length > count.current && count.current >= 0 && cards.length > 0 && !dragFrom.current.length) {
+      const id = cards[cards.length - 1].id
+      requestAnimationFrame(() => (document.querySelector(`[data-card="${id}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' }))
+    }
+    count.current = cards.length
+  }, [cards.length]) // eslint-disable-line react-hooks/exhaustive-deps
   const finished = cards.filter((c) => c.state === 'done' || c.state === 'error' || c.state === 'cancelled')
   const clearFinished = () => { finished.forEach((c) => window.api.control(c.id, 'remove')); setCards((l) => l.filter((c) => !finished.includes(c))) }
 
@@ -395,7 +408,8 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          <TypeQuality options={options} set={setOptions} sizes={preview?.kind === 'ready' && preview.data.kind === 'video' ? preview.data.sizes : null} />
+          <TypeQuality options={options} set={setOptions} sizes={preview?.kind === 'ready' && preview.data.kind === 'video' ? preview.data.sizes : null}
+            maxHeight={preview?.kind === 'ready' && preview.data.kind === 'video' ? preview.data.maxHeight : null} />
 
           <div className="folder">Saves to <strong>{folderName}</strong> <button className="text-btn" onClick={change}>Change</button></div>
 
@@ -406,7 +420,7 @@ export default function App() {
           <div className="sr" role="status" aria-live="polite">{announce}</div>
           <ul className="list">
             <AnimatePresence initial={false}>
-              {cards.map((c) => <JobCard key={c.id} c={c} a={actions} />)}
+              {cards.map((c) => <JobCard key={c.id} c={c} a={actions} place={line.indexOf(c.id) + 1 || undefined} />)}
             </AnimatePresence>
           </ul>
         </main>

@@ -75,12 +75,30 @@ export function estimateSizes(formats: unknown): SizeTable {
   return out
 }
 
+// The tallest video format listed. null when unknown.
+export function maxHeightOf(formats: unknown): number | null {
+  const hs = (Array.isArray(formats) ? formats : []).filter((f: J) => f && f.vcodec !== 'none' && typeof f.height === 'number' && f.height > 0).map((f: J) => f.height as number)
+  return hs.length ? Math.max(...hs) : null
+}
+
+const CAPS = { '4k': 2160, '1080': 1080, '720': 720 } as const
+// Which quality pills the video cannot fill (its tallest picture is lower than the pill, with a little room for odd sizes),
+// and the sizes worth showing: only on pills that work, and only on Best when every pill would say the same.
+export function pillHints(sizes: SizeTable, maxHeight: number | null): { dim: ('4k' | '1080' | '720')[]; sizes: SizeTable } {
+  const dim = (['4k', '1080', '720'] as const).filter((k) => maxHeight !== null && maxHeight < CAPS[k] * 0.95)
+  const shown: SizeTable = {}
+  for (const k of ['best', '4k', '1080', '720'] as const) if (!(dim as string[]).includes(k) && sizes[k]) shown[k] = sizes[k]
+  const vals = Object.values(shown)
+  if (vals.length > 1 && vals.every((v) => v === vals[0])) return { dim, sizes: shown.best ? { best: shown.best } : {} }
+  return { dim, sizes: shown }
+}
+
 // Turns the JSON from `yt-dlp --flat-playlist -J` into a result for the app.
 export function parseProbe(j: J, url: string): ProbeResult {
   const { site, domain } = siteInfo(j, url)
   if (j?._type !== 'playlist') {
     const live = liveKind(j ?? {})
-    return { kind: 'video', title: String(j?.title ?? ''), thumbnail: thumbOf(j ?? {}), site, domain, duration: typeof j?.duration === 'number' ? j.duration : null, sizes: estimateSizes(j?.formats), ...(live ? { live } : {}) }
+    return { kind: 'video', title: String(j?.title ?? ''), thumbnail: thumbOf(j ?? {}), site, domain, duration: typeof j?.duration === 'number' ? j.duration : null, sizes: estimateSizes(j?.formats), maxHeight: maxHeightOf(j?.formats), ...(live ? { live } : {}) }
   }
   // A channel can return its tabs as nested lists. Flatten one level.
   const raw: J[] = Array.isArray(j.entries) ? j.entries : []

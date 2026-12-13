@@ -271,6 +271,7 @@ button:focus-visible, input:focus-visible:not(.field input) { outline: 2px solid
 .sz { font-size: 11px; opacity: .6; white-space: nowrap; }
 .seg button.on .sz { opacity: .75; }
 .seg .lbl { white-space: nowrap; }
+.seg button.dim .lbl { opacity: .42; }
 
 /* reorder */
 .card[data-card] { position: relative; }

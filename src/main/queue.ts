@@ -100,9 +100,8 @@ export function summaryText(s: BatchSummary): string {
 }
 
 // ---- queue order ----
-// The list on screen shows the newest card on top and the oldest at the bottom, and waiting downloads start oldest first.
-// So the start order is the list from the bottom up: the waiting card nearest the bottom starts first.
-export const startOrder = (listTopFirst: string[]): string[] => [...listTopFirst].reverse()
+// The list on screen shows the oldest card on top, and waiting downloads start top first.
+export const startOrder = (listTopFirst: string[]): string[] => [...listTopFirst]
 
 // The order the user chose (ids, first to start first). Ids that are listed come first in that order,
 // the others follow in their old order.

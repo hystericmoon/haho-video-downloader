@@ -1,13 +1,13 @@
 import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
 import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
-import { buildProbeArgs, parseProbe, formatDuration, estimateSizes } from '../src/main/playlist.ts'
+import { buildProbeArgs, parseProbe, formatDuration, estimateSizes, maxHeightOf, pillHints } from '../src/main/playlist.ts'
 import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText, startOrder, applyOrder, moveWithin, settleOrder } from '../src/main/queue.ts'
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
 import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
 import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
 import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, salvagePlan, salvageArgs, salvageFinalName, isJobPartial, spawnOptions, jsRuntime, runtimeEnv, missingToolsMessage, browserOptions, effectiveBrowser, revealLabel, WIN_BROWSER_HINT } from '../src/main/platform.ts'
 import { avoidReserved } from '../src/main/args.ts'
-import { formatElapsed, formatBytes, qualityLabel, formatRate, displaySpeed } from '../src/main/format.ts'
+import { formatElapsed, formatBytes, qualityLabel, formatRate, displaySpeed, ordinal, placeLabel } from '../src/main/format.ts'
 import { liveKind } from '../src/main/playlist.ts'
 import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -218,7 +218,7 @@ test('probe args and parsing', () => {
   const a = buildProbeArgs('https://x.y/p')
   assert.ok(has(a, '--flat-playlist') && has(a, '-J')); assert.equal(a.at(-1), 'https://x.y/p'); assert.equal(a.at(-2), '--')
   const v = parseProbe({ _type: 'video', title: 'T', thumbnail: 'https://t', extractor_key: 'Dailymotion', webpage_url_domain: 'dailymotion.com' }, 'https://x')
-  assert.deepEqual(v, { kind: 'video', title: 'T', thumbnail: 'https://t', site: 'Dailymotion', domain: 'dailymotion.com', duration: null, sizes: {} })
+  assert.deepEqual(v, { kind: 'video', title: 'T', thumbnail: 'https://t', site: 'Dailymotion', domain: 'dailymotion.com', duration: null, sizes: {}, maxHeight: null })
   const p = parseProbe({ _type: 'playlist', title: 'List', extractor_key: 'YoutubeTab', webpage_url_domain: 'youtube.com', thumbnails: [{ url: 'https://p' }],
     entries: [{ id: 'a', title: 'A', duration: 61, thumbnails: [{ url: 'https://a1' }, { url: 'https://a2' }] }, null, { id: 'c', title: null, duration: null }] }, 'https://www.youtube.com/playlist?list=1')
   assert.equal(p.kind, 'playlist'); assert.equal(p.site, 'Youtube'); assert.equal(p.domain, 'youtube.com'); assert.equal(p.thumbnail, 'https://p')
@@ -592,8 +592,8 @@ test('queue order: applyOrder, moveWithin, settleOrder', () => {
   assert.deepEqual(applyOrder(['a', 'b', 'c', 'd'], ['c', 'a']), ['c', 'a', 'b', 'd'])
   assert.deepEqual(applyOrder(['a', 'b'], ['x', 'b', 'b', 'a']), ['b', 'a'], 'unknown and repeated ids are ignored')
   assert.deepEqual(applyOrder(['a', 'b'], []), ['a', 'b'])
-  assert.deepEqual(startOrder(['d', 'c', 'b', 'a']), ['a', 'b', 'c', 'd'], 'the list is newest on top; the bottom starts first')
-  assert.deepEqual(applyOrder(['a', 'b', 'c', 'd'], startOrder(['d', 'b', 'c', 'a'])), ['a', 'c', 'b', 'd'])
+  assert.deepEqual(startOrder(['a', 'b', 'c']), ['a', 'b', 'c'], 'the list is oldest on top; the top starts first')
+  assert.deepEqual(applyOrder(['a', 'b', 'c', 'd'], startOrder(['a', 'c', 'b', 'd'])), ['a', 'c', 'b', 'd'])
   const movable = (id) => id.startsWith('w')
   const o = ['w1', 'r1', 'w2', 'w3', 'd1']
   assert.deepEqual(moveWithin(o, 'w3', -1, movable), ['w1', 'r1', 'w3', 'w2', 'd1'])
@@ -602,4 +602,18 @@ test('queue order: applyOrder, moveWithin, settleOrder', () => {
   assert.equal(moveWithin(o, 'r1', 1, movable), null); assert.equal(moveWithin(o, 'zz', 1, movable), null)
   assert.deepEqual(settleOrder(['w1', 'w2', 'r1', 'w3', 'd1'], o, movable), ['w1', 'r1', 'w2', 'w3', 'd1'])
   assert.deepEqual(settleOrder(['w3', 'r1', 'w1', 'w2', 'd1'], o, movable), ['w3', 'r1', 'w1', 'w2', 'd1'])
+})
+
+test('place in line and quality pill hints', () => {
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '101st', '111th'])
+  assert.equal(placeLabel(1), 'Next'); assert.equal(placeLabel(2), '2nd in line'); assert.equal(placeLabel(3), '3rd in line')
+  assert.equal(maxHeightOf([{ vcodec: 'avc1', height: 240 }, { vcodec: 'none', height: 999 }, { vcodec: 'avc1', height: 144 }]), 240); assert.equal(maxHeightOf([]), null); assert.equal(maxHeightOf(undefined), null)
+  const sz = { best: 90, '4k': 90, '1080': 80, '720': 40 }
+  assert.deepEqual(pillHints(sz, 2160), { dim: [], sizes: sz })
+  assert.deepEqual(pillHints(sz, null), { dim: [], sizes: sz }, 'unknown height: nothing dimmed')
+  assert.deepEqual(pillHints({ best: 9, '4k': 9, '1080': 9, '720': 9 }, 240), { dim: ['4k', '1080', '720'], sizes: { best: 9 } })
+  assert.deepEqual(pillHints({ best: 9, '4k': 9, '1080': 9, '720': 7 }, 1080), { dim: ['4k'], sizes: { best: 9, '1080': 9, '720': 7 } })
+  assert.deepEqual(pillHints({ best: 9, '4k': 9, '1080': 9, '720': 9 }, 1080), { dim: ['4k'], sizes: { best: 9 } }, 'all the same: Best only')
+  assert.deepEqual(pillHints({ best: 5, '4k': 5, '1080': 5, '720': 5 }, 1038), { dim: ['4k'], sizes: { best: 5 } }, '1038 is close enough to 1080')
+  assert.deepEqual(pillHints({}, 240), { dim: ['4k', '1080', '720'], sizes: {} })
 })

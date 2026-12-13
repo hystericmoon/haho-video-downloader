@@ -153,7 +153,7 @@ test('1. video 720p', { timeout: 180000 }, async () => {
   assert.equal(await page.locator('main .seg .ind').count(), 2, 'one sliding pill in the Video/Audio switch and one in the quality pills')
   assert.equal(await page.locator('main .seg [role=radio].on .ind').count(), 2, 'indicator sits in the selected pill')
   await submit(ZOO)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await card.waitFor()
   await page.waitForFunction(() => /Me at the zoo/.test(document.querySelector('.card .title')?.textContent || ''), null, { timeout: 60000 })
   await card.locator('.thumb img').waitFor({ timeout: 30000 })
@@ -184,7 +184,7 @@ test('2. audio mp3', { timeout: 180000 }, async () => {
   await page.click('main [aria-label="Type"] [role=radio]:has-text("Audio")')
   assert.equal(await page.locator('main [aria-label="Type"] [aria-checked=true]').innerText(), 'Audio')
   await submit(ZOO)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await card.locator('.check').waitFor({ timeout: 120000 })
   await card.locator('button:has-text("Show in Finder")').waitFor()
   assert.match(await card.locator('.title').innerText(), /Me at the zoo/)
@@ -195,7 +195,7 @@ test('2. audio mp3', { timeout: 180000 }, async () => {
 
 test('3. bad link', { timeout: 90000 }, async () => {
   await submit('https://example.com/not-a-video')
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await card.locator('.error-text').waitFor({ timeout: 80000 })
   const msg = await card.locator('.error-text').innerText()
   console.log('  message:', msg)
@@ -220,7 +220,7 @@ test('5. cancel', { timeout: 120000 }, async () => {
   await page.click('main [aria-label="Type"] [role=radio]:has-text("Video")')
   await page.click('[role=radio]:has-text("Best")')
   await submit(BBB)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await page.waitForFunction(() => (parseInt(document.querySelector('.card .percent')?.textContent || '0') || 0) >= 1, null, { timeout: 90000 })
   await page.waitForTimeout(1500)
   const p1 = parseInt(await card.locator('.percent').innerText()) || 0
@@ -525,6 +525,10 @@ url="\${@: -1}"; id="\${url##*v=}"
 if [[ " $* " == *" -J "* ]]; then
   echo "PROBE $url" >> "$VD_FAKE_LOG"
   if [ -n "$VD_FAKE_CANNED" ]; then
+    if [ "$id" = "low" ]; then
+      echo "{\\"_type\\":\\"video\\",\\"title\\":\\"Clip $id\\",\\"duration\\":30,\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"formats\\":[{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":240,\\"filesize\\":5000000},{\\"vcodec\\":\\"none\\",\\"acodec\\":\\"mp4a\\",\\"filesize\\":4000000}]}"
+      exit 0
+    fi
     echo "{\\"_type\\":\\"video\\",\\"title\\":\\"Clip $id\\",\\"duration\\":252,\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"formats\\":[{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":2160,\\"filesize\\":900000000},{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":1080,\\"filesize\\":80000000},{\\"vcodec\\":\\"avc1\\",\\"acodec\\":\\"none\\",\\"height\\":720,\\"filesize\\":40000000},{\\"vcodec\\":\\"none\\",\\"acodec\\":\\"mp4a\\",\\"filesize\\":4000000}]}"
     exit 0
   fi
@@ -581,13 +585,13 @@ test('8c. preview: title, length and sizes show before download, and Download do
   await shot2('preview-loaded.png', P)
   // Download uses the result of the preview.
   await P.click('button.go')
-  await P.locator('.card').first().waitFor()
+  await P.locator('.card').last().waitFor()
   await P.waitForSelector('.card.running', { timeout: 60000 })
   assert.equal(logLines(log).filter((l) => l.startsWith('PROBE')).length, 1, `probes: ${logLines(log)}`)
   assert.ok(logLines(log).some((l) => l.startsWith('DL ')), 'the download started')
   assert.equal(await P.inputValue('input[aria-label="Video link"]'), '')
   await P.locator('.preview').waitFor({ state: 'detached', timeout: 3000 })
-  await P.locator('.card').first().locator('button[aria-label="Cancel download"]').click()
+  await P.locator('.card').last().locator('button[aria-label="Cancel download"]').click()
   // Clearing the field removes the preview; a changed link cancels the running probe.
   await P.fill('input[aria-label="Video link"]', BBB)
   await P.locator('.preview[aria-busy=true]').waitFor({ timeout: 5000 })
@@ -673,19 +677,24 @@ test('8f. reorder waiting downloads by drag and by keyboard', { timeout: 180000 
   }
   const card = (id) => P.locator(`.card:has(.title:text-is("Clip ${id}"))`)
   const titles = () => P.locator('.card .title').allInnerTexts().then((l) => l.map((t) => t.replace('Clip ', '')))
+  const status = (id) => card(id).locator('.meta').first().innerText()
   await P.waitForSelector('.card.running')
-  await P.waitForTimeout(600)
+  await P.waitForTimeout(900)
   // The rolling percent number is clipped to its own box, and speeds use plain units.
   const pc = await P.locator('.card.running .percent').evaluate((e) => { const c = getComputedStyle(e); return [c.display, c.overflow, c.height, c.fontVariantNumeric] })
   assert.ok(/flex/.test(pc[0]), `display ${pc[0]}`); assert.deepEqual(pc.slice(1), ['hidden', '16px', 'tabular-nums'])
   assert.match(await P.locator('.card.running .meta').first().innerText(), /1\.0 MB\/s/)
-  // Newest on top. The first one runs, the others wait. Waiting cards start from the bottom up.
-  assert.deepEqual(await titles(), ['ddd', 'ccc', 'bbb', 'aaa'])
-  assert.deepEqual(await P.locator('.card').evaluateAll((l) => l.map((e) => e.className.includes('movable'))), [true, true, true, false], 'only waiting cards can move')
+  // Oldest on top, new cards at the bottom (and scrolled into view). The first one runs, the others wait in line, top first.
+  assert.deepEqual(await titles(), ['aaa', 'bbb', 'ccc', 'ddd'])
+  assert.deepEqual(await P.locator('.card').evaluateAll((l) => l.map((e) => e.className.includes('movable'))), [false, true, true, true], 'only waiting cards can move')
   assert.equal(await card('aaa').locator('.grip').count(), 0, 'a running card has no handle')
-  // Drag: take ddd below ccc.
-  await card('ddd').hover()
-  const g = await card('ddd').locator('.grip').boundingBox()
+  assert.equal(await status('bbb'), 'Waiting · Next'); assert.equal(await status('ccc'), 'Waiting · 2nd in line'); assert.equal(await status('ddd'), 'Waiting · 3rd in line')
+  const lastBox = await card('ddd').boundingBox(), win = await P.evaluate(() => window.innerHeight)
+  assert.ok(lastBox.y + lastBox.height <= win + 1, 'the newest card is scrolled into view')
+  await shot2('waiting-in-line.png', P)
+  // Drag: take bbb below ccc.
+  await card('bbb').hover()
+  const g = await card('bbb').locator('.grip').boundingBox()
   assert.ok(g, 'handle shows on hover')
   const cb = await card('ccc').boundingBox()
   const gx = g.x + g.width / 2, gy = g.y + g.height / 2
@@ -696,27 +705,50 @@ test('8f. reorder waiting downloads by drag and by keyboard', { timeout: 180000 
   await assertLayout('during a drag', P)
   await P.mouse.up()
   await P.waitForTimeout(600)
-  assert.deepEqual(await titles(), ['ccc', 'ddd', 'bbb', 'aaa'], 'drag moved ddd below ccc')
+  assert.deepEqual(await titles(), ['aaa', 'ccc', 'bbb', 'ddd'], 'drag moved bbb below ccc')
+  assert.equal(await status('ccc'), 'Waiting · Next'); assert.equal(await status('bbb'), 'Waiting · 2nd in line')
+  assert.match(await P.locator('main [aria-live=polite]').innerText(), /^Moved down\. 2nd in line\.$/)
   await shot2('reordered.png', P)
-  // Keyboard: Alt+Up on bbb moves it up one place (it starts later); the announcement says where it is.
-  await card('bbb').focus()
+  // Keyboard: Alt+Up on ddd moves it up one place (it starts sooner); the announcement says where it is.
+  await card('ddd').focus()
   await P.keyboard.press('Alt+ArrowUp')
   await P.waitForTimeout(500)
-  assert.deepEqual(await titles(), ['ccc', 'bbb', 'ddd', 'aaa'])
-  assert.equal(await P.evaluate(() => document.activeElement?.getAttribute('data-card') !== null && document.activeElement.querySelector('.title').textContent), 'Clip bbb', 'focus stays on the moved card')
-  assert.match(await P.locator('main [aria-live=polite]').innerText(), /Number 2 of 3 to start/)
+  assert.deepEqual(await titles(), ['aaa', 'ccc', 'ddd', 'bbb'])
+  assert.equal(await P.evaluate(() => document.activeElement?.getAttribute('data-card') !== null && document.activeElement.querySelector('.title').textContent), 'Clip ddd', 'focus stays on the moved card')
+  assert.equal(await P.locator('main [aria-live=polite]').innerText(), 'Moved up. 2nd in line.')
   await P.keyboard.press('Alt+ArrowUp')
   await P.waitForTimeout(400)
-  assert.deepEqual(await titles(), ['bbb', 'ccc', 'ddd', 'aaa'])
+  assert.deepEqual(await titles(), ['aaa', 'ddd', 'ccc', 'bbb'])
+  assert.equal(await P.locator('main [aria-live=polite]').innerText(), 'Moved up. Starts next.')
   await P.keyboard.press('Alt+ArrowUp')
-  assert.match(await P.locator('main [aria-live=polite]').innerText(), /Already last/)
+  assert.match(await P.locator('main [aria-live=polite]').innerText(), /Already first in line/)
   await P.keyboard.press('Alt+ArrowDown')
   await P.waitForTimeout(400)
-  assert.deepEqual(await titles(), ['ccc', 'bbb', 'ddd', 'aaa'])
-  // The bottom waiting card (ddd) starts as soon as aaa is done.
+  assert.deepEqual(await titles(), ['aaa', 'ccc', 'ddd', 'bbb'])
+  assert.equal(await P.locator('main [aria-live=polite]').innerText(), 'Moved down. 2nd in line.')
+  // The first waiting card (ccc) starts as soon as aaa is done.
   await P.waitForFunction(() => document.querySelectorAll('.card.running').length === 1 && !/aaa/.test(document.querySelector('.card.running .title')?.textContent || ''), null, { timeout: 90000 })
   const dl = logLines(log).filter((l) => l.startsWith('DL ')).map((l) => l.slice(-3))
-  assert.deepEqual(dl.slice(0, 2), ['aaa', 'ddd'], `start order: ${dl}`)
+  assert.deepEqual(dl.slice(0, 2), ['aaa', 'ccc'], `start order: ${dl}`)
+  await x.close()
+})
+
+test('8g. pills the video cannot fill are dimmed and show no size', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-prev-'))
+  const x = await launchExtra({ env: { VD_YTDLP: makeToolkit(dir), VD_FAKE_LOG: join(dir, 'log.txt'), VD_FAKE_CANNED: '1' } })
+  const P = x.p
+  await P.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=low')
+  await P.locator('.preview .pv-title:has-text("Clip low")').waitFor({ timeout: 20000 })
+  await P.waitForTimeout(300)
+  assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 9.0 MB', '4K', '1080p', '720p'])
+  assert.deepEqual(await pills(P).evaluateAll((l) => l.map((e) => e.classList.contains('dim'))), [false, true, true, true])
+  assert.equal(await pills(P).nth(2).getAttribute('title'), 'This video has no 1080p. You get the best available.')
+  assert.equal(await pills(P).nth(2).getAttribute('aria-description'), 'This video has no 1080p. You get the best available.')
+  assert.ok(Number(await pills(P).nth(2).locator('.lbl').evaluate((e) => getComputedStyle(e).opacity)) < 0.6, 'dimmed')
+  await assertLayout('dimmed pills', P)
+  await shot2('dimmed-pills.png', P)
+  await pills(P).nth(2).click()
+  assert.equal(await pills(P).nth(2).getAttribute('aria-checked'), 'true', 'a dimmed pill can still be chosen')
   await x.close()
 })
 
@@ -724,7 +756,7 @@ test('9. audio as M4A', { timeout: 180000 }, async () => {
   cleanFolder()
   await configure({ quality: 'Audio', af: 'M4A' })
   await submit(ZOO)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await waitCard(card)
   const m4a = files().filter((f) => f.endsWith('.m4a'))
   assert.equal(m4a.length, 1, `files: ${files()}`)
@@ -738,7 +770,7 @@ test('10. cut 0:05 to 0:10 is about 5 seconds', { timeout: 180000 }, async () =>
   await configure({ quality: '720p', from: '0:05', to: '0:10' })
   await openSettings(); assert.equal(await page.inputValue('.panel input[aria-label="From"]'), '0:05'); await closeSettings()
   await submit(ZOO)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await waitCard(card)
   const mp4 = files().filter((f) => f.endsWith('.mp4'))
   assert.equal(mp4.length, 1, `files: ${files()}`)
@@ -752,7 +784,7 @@ test('11. subtitles inside the video, with cover and details', { timeout: 180000
   cleanFolder()
   await configure({ quality: '720p', subs: 'Put inside video', lang: 'en', extras: true, ...SUBJ.cut })
   await submit(SUBJ.url)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await waitCard(card)
   const mp4 = files().filter((f) => f.endsWith('.mp4'))
   assert.equal(mp4.length, 1, `files: ${files()}`)
@@ -766,7 +798,7 @@ test('11b. subtitles as a file', { timeout: 180000 }, async () => {
   cleanFolder()
   await configure({ quality: '720p', subs: 'Save as file', lang: 'en', from: '0:00', to: '0:05' })
   await submit(SUBJ.url)
-  await waitCard(page.locator('.card').first())
+  await waitCard(page.locator('.card').last())
   assert.ok(files().some((f) => f.endsWith('.mp4')), `files: ${files()}`)
   assert.ok(files().some((f) => /\.en\.srt$/.test(f)), `files: ${files()}`)
 })
@@ -775,7 +807,7 @@ test('12. pause then resume finishes a longer download', { timeout: 420000 }, as
   cleanFolder()
   await configure({ quality: '720p', from: '0:00', to: '1:00' })
   await submit(BBB)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await page.waitForSelector('.card.running', { timeout: 120000 })
   await page.waitForTimeout(3000)
   await card.locator('button[aria-label="Pause"]').click()
@@ -799,7 +831,7 @@ test('12b. pause keeps the partial file, resume continues a full 720p download',
   cleanFolder()
   await configure({ quality: '720p' })
   await submit(BBB)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await page.waitForFunction(() => (parseInt(document.querySelector('.card .percent')?.textContent || '0') || 0) >= 3, null, { timeout: 120000 })
   await card.locator('button[aria-label="Pause"]').click()
   await page.waitForSelector('.card.paused', { timeout: 20000 })
@@ -850,7 +882,7 @@ test('14. other site shows a site badge', { timeout: 240000 }, async () => {
   cleanFolder()
   await configure({ quality: '720p', from: '0:00', to: '0:10' })
   await submit(OTHER)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await waitCard(card, 200000)
   const b = await card.locator('.badge').innerText()
   console.log('  badge:', b)
@@ -962,7 +994,7 @@ test('17. speed limit 1 MB/s is passed on and holds the speed down', { timeout: 
   await configure({ quality: '720p' })
   await openSettings(); await sGroup('Speed limit').getByRole('radio', { name: '1', exact: true }).click(); await closeSettings()
   await submit(BBB)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await page.waitForSelector('.card.running', { timeout: 120000 })
   await page.waitForFunction(() => /\/s/.test(document.querySelector('.card .meta')?.textContent || ''), null, { timeout: 90000 })
   const args = await app.evaluate(() => globalThis.__vdLastArgs)
@@ -992,7 +1024,7 @@ test('18. browser sign-in: the argument is added and cookie failures give a plai
   try {
     await x.a.evaluate(({ shell }) => { globalThis.__opened = []; shell.openExternal = async (u) => { globalThis.__opened.push(u) } })
     await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.click('button.go')
-    const card = x.p.locator('.card').first()
+    const card = x.p.locator('.card').last()
     await card.locator('.error-text').waitFor({ timeout: 30000 })
     const msg = await card.locator('.error-text').innerText()
     console.log('  message:', msg)
@@ -1020,7 +1052,7 @@ test('18b. a failed download is stored in the history with its message', { timeo
   const x = await launchExtra({ env: { VD_YTDLP: fake, VD_FAKE_LOG: log, VD_FAKE_MODE: 'fail' } })
   try {
     await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.click('button.go')
-    const card = x.p.locator('.card').first()
+    const card = x.p.locator('.card').last()
     await card.locator('.error-text').waitFor({ timeout: 30000 })
     assert.equal(await card.locator('.error-text').innerText(), 'This video is not available anymore.')
     await x.p.waitForTimeout(500)
@@ -1066,7 +1098,7 @@ test('20. history: rows, search, row actions, remove, clear with confirm', { tim
   cleanFolder()
   await configure({ quality: '720p' })
   await submit(ZOO)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await waitCard(card)
   const mp4 = files().find((f) => f.endsWith('.mp4'))
   await page.click('.list-head button')
@@ -1130,7 +1162,7 @@ test('20. history: rows, search, row actions, remove, clear with confirm', { tim
   // download again
   await page.locator('.hrow').first().locator('button[data-tip="Download again"]').click()
   await page.locator('.nav [role=tab][aria-selected=true]:has-text("Downloads")').waitFor()
-  await page.locator('.card').first().waitFor()
+  await page.locator('.card').last().waitFor()
   await cancelAllCards()
   // remove one entry
   await page.click('.nav [role=tab]:has-text("History")'); await page.locator('.hrow').first().waitFor()
@@ -1177,7 +1209,7 @@ test('21. drag and drop: highlight, link, text, .webloc file, not a link', { tim
   await dispatch('dragenter', { uri: ZOO }); await dispatch('drop', { uri: `# x\r\n${ZOO}` })
   await page.locator('.drop-hl').waitFor({ state: 'detached' })
   await page.waitForFunction(() => document.querySelectorAll('.card').length === 1)
-  assert.ok(await page.locator('.card').first().evaluate((c) => /probing|waiting|running/.test(c.className)), 'probe started')
+  assert.ok(await page.locator('.card').last().evaluate((c) => /probing|waiting|running/.test(c.className)), 'probe started')
   await cancelAllCards()
   // plain text
   await dispatch('drop', { text: BBB })
@@ -1270,7 +1302,7 @@ test('24. live stream: Live badge, time and size, Stop recording gives a playabl
   cleanFolder()
   await configure({ quality: '720p' })
   await submit(live)
-  const card = page.locator('.card').first()
+  const card = page.locator('.card').last()
   await card.locator('.live-badge').waitFor({ timeout: 120000 })
   assert.match(await card.locator('.live-badge').innerText(), /Live/)
   assert.equal(await card.locator('.percent').count(), 0, 'no percent for a live stream')
