@@ -7,16 +7,15 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const SCRATCH = process.env.E2E_DIR ||
-  '/tmp/haho-e2e-shots'
+const SCRATCH = process.env.E2E_DIR || join(process.env.VD_SHOTS || join(tmpdir(), 'haho-e2e-shots'), 'work')
 const SAVE = join(SCRATCH, 'downloads')
 const SHOTS = join(SCRATCH, 'screenshots')
-const SHOTS1 = process.env.E2E_SHOTS1 ||
-  '/tmp/haho-e2e-shots'
-const SHOTS2 = process.env.E2E_SHOTS2 ||
-  '/tmp/haho-e2e-shots'
+const SHOTS1 = process.env.E2E_SHOTS1 || join(process.env.VD_SHOTS || join(tmpdir(), 'haho-e2e-shots'), 'part1')
+const SHOTS2 = process.env.E2E_SHOTS2 || join(process.env.VD_SHOTS || join(tmpdir(), 'haho-e2e-shots'), 'part2')
 const userData = mkdtempSync(join(tmpdir(), 'vd-e2e-'))
 const ZOO = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
 const BBB = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
@@ -1377,7 +1376,7 @@ test('25. yt-dlp update: installs a checked copy into user data and the app uses
   await x.p.click('button[aria-label="Settings"]'); await x.p.locator('.panel').waitFor()
   assert.equal(await x.p.locator('#s-tool').innerText(), `yt-dlp ${tag} · kept up to date by this app`)
   await x.p.locator('.panel button:has-text("Check for updates")').click()
-  await x.p.locator('.panel [role=status]:has-text("Up to date")').waitFor({ timeout: 60000 })
+  await x.p.locator('.panel [aria-label="Download tool"] [role=status]:has-text("Up to date")').waitFor({ timeout: 60000 })
   await x.p.click('.panel .back'); await x.p.locator('.panel').waitFor({ state: 'detached' })
   // the app runs the installed copy
   await x.p.fill('input[aria-label="Video link"]', ZOO); await x.p.click('button.go')
@@ -1611,4 +1610,114 @@ test('30. Dock progress and badge follow the running downloads', { timeout: 1200
     await x.p.waitForTimeout(600)
     assert.equal((await last('__bars'))[0], -1, 'bar is cleared when nothing runs'); assert.equal(await last('__badges'), 0)
   } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+
+// ---- app updates (Mac): a local server plays GitHub. The running app is never replaced here (an unpackaged run refuses to install). ----
+test('31. app update: download, check, ready chip, Later, Settings, bad checksum, switch off, downloads running', { timeout: 240000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'vd-upd-'))
+  const plistOf = (id, ver) => `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string><key>CFBundleShortVersionString</key><string>${ver}</string><key>CFBundleName</key><string>Fake</string></dict></plist>`
+  const appId = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', join(root, 'node_modules/electron/dist/Electron.app/Contents/Info.plist')], { encoding: 'utf8' }).trim()
+  const zipFor = (name, id, ver) => {
+    const d = join(work, name); mkdirSync(join(d, 'Fake.app/Contents'), { recursive: true })
+    writeFileSync(join(d, 'Fake.app/Contents/Info.plist'), plistOf(id, ver))
+    writeFileSync(join(d, 'Fake.app/Contents/pad.bin'), Buffer.alloc(300000, 7))
+    const z = join(work, name + '.zip')
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', join(d, 'Fake.app'), z])
+    return readFileSync(z)
+  }
+  const ZNAME = 'Haho-Video-Downloader-99.9.9-mac-arm64.zip'
+  const good = zipFor('good', appId, '99.9.9')
+  const sha = (b) => createHash('sha256').update(b).digest('hex')
+  let mode = 'good'
+  const hits = []
+  const server = createServer((req, res) => {
+    hits.push(req.url)
+    const base = `http://127.0.0.1:${server.address().port}`
+    if (req.url === '/release.json') {
+      res.setHeader('content-type', 'application/json')
+      return res.end(JSON.stringify({ tag_name: 'v99.9.9', draft: false, prerelease: false, assets: [
+        { name: ZNAME, browser_download_url: `${base}/${ZNAME}` }, { name: 'SHA256SUMS.txt', browser_download_url: `${base}/SHA256SUMS.txt` }] }))
+    }
+    if (req.url === '/' + ZNAME) { res.setHeader('content-length', good.length); return res.end(good) }
+    if (req.url === '/SHA256SUMS.txt') return res.end(`${mode === 'badsum' ? '0'.repeat(64) : sha(good)}  ${ZNAME}\n`)
+    res.statusCode = 404; res.end()
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const feed = `http://127.0.0.1:${server.address().port}/release.json`
+  const env = { VD_UPDATE_FEED: feed, VD_UPDATE_DELAY_MS: '300' }
+  const status = (x) => x.p.locator('#s-appstatus')
+  const openS = async (x) => { await x.p.click('button[aria-label="Settings"]'); await x.p.locator('.panel').waitFor() }
+  const closeS = async (x) => { await x.p.click('.panel .back'); await x.p.locator('.panel').waitFor({ state: 'detached' }) }
+  try {
+    // 1. automatic: downloads, verifies, chip shows
+    const x = await launchExtra({ env })
+    const chip = x.p.locator('.chip[aria-label="App update"]')
+    await chip.waitFor({ timeout: 30000 })
+    assert.match(await chip.innerText(), /Version 99\.9\.9 is ready/)
+    assert.deepEqual((await chip.locator('button').allInnerTexts()), ['Restart now', 'Later'])
+    const dir = join(x.ud, 'app-update')
+    assert.ok(existsSync(join(dir, 'new', 'Fake.app', 'Contents', 'Info.plist')), 'unpacked bundle kept for install')
+    assert.ok(!existsSync(join(dir, ZNAME)), 'zip removed after unpack')
+    await x.p.screenshot({ path: join(SHOTS2, 'app-update-chip.png') })
+    await openS(x)
+    assert.equal(await x.p.locator('#s-appver').innerText(), `Version ${await x.a.evaluate(({ app }) => app.getVersion())}`)
+    assert.equal(await status(x).innerText(), 'Version 99.9.9 is ready')
+    assert.ok(await x.p.locator('.panel button:has-text("Restart now")').isVisible())
+    assert.equal(await x.p.locator('.panel [role=switch]:has-text("Update the app automatically")').getAttribute('aria-checked'), 'true')
+    assert.ok((await x.p.locator('.panel').innerText()).includes('Download tool (yt-dlp)'))
+    await x.p.locator('[aria-label="App updates"]').scrollIntoViewIfNeeded(); await x.p.waitForTimeout(600)
+    await x.p.screenshot({ path: join(SHOTS2, 'app-update-settings.png') })
+    await closeS(x)
+    await x.p.locator('.chip[aria-label="App update"] button:has-text("Later")').click()
+    await chip.waitFor({ state: 'detached' })
+    // Later hides it for this launch only
+    await openS(x); assert.equal(await status(x).innerText(), 'Version 99.9.9 is ready'); await closeS(x)
+    await x.close()
+
+    // 2. downloads running: Restart now asks, Restart when done waits, Cancel goes back
+    const dl = mkdtempSync(join(tmpdir(), 'vd-upd-fake-'))
+    const y = await launchExtra({ env: { ...env, ...fakeEnv(dl, { VD_FAKE_MODE: 'prog' }) } })
+    const chip2 = y.p.locator('.chip[aria-label="App update"]')
+    await chip2.waitFor({ timeout: 30000 })
+    await y.p.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=aaaaaaaaaaa'); await y.p.click('button.go')
+    await y.p.waitForFunction(() => /40/.test(document.querySelector('.card')?.textContent || ''), null, { timeout: 30000 })
+    await chip2.locator('button:has-text("Restart now")').click()
+    await chip2.locator('text=Downloads are running. Restart when they finish?').waitFor()
+    assert.deepEqual(await chip2.locator('button').allInnerTexts(), ['Restart when done', 'Cancel'])
+    await chip2.locator('button:has-text("Cancel")').click()
+    await chip2.locator('text=Version 99.9.9 is ready').waitFor()
+    await chip2.locator('button:has-text("Restart now")').click()
+    await chip2.locator('button:has-text("Restart when done")').click()
+    await chip2.locator('text=Restarting when downloads finish').waitFor()
+    // the download ends -> it would restart (unpackaged: nothing is replaced), and the waiting state clears
+    await y.p.locator('.card button[aria-label="Cancel download"]').first().click()
+    await chip2.locator('text=Version 99.9.9 is ready').waitFor({ timeout: 15000 })
+    await y.close(); rmSync(dl, { recursive: true, force: true })
+
+    // 3. bad checksum: plain error, download removed
+    mode = 'badsum'
+    const z = await launchExtra({ env: { VD_UPDATE_FEED: feed, VD_UPDATE_DELAY_MS: '600000' } })
+    await openS(z)
+    assert.equal(await status(z).innerText(), '')
+    await z.p.locator('.panel button:has-text("Check now")').click()
+    await z.p.locator('#s-appstatus:has-text("did not pass the safety check")').waitFor({ timeout: 30000 })
+    assert.ok(!existsSync(join(z.ud, 'app-update')), 'nothing left on disk after a failed check')
+    assert.equal(await z.p.locator('.chip[aria-label="App update"]').count(), 0)
+    await z.p.screenshot({ path: join(SHOTS2, 'app-update-error.png') })
+    await z.close()
+
+    // 4. automatic updates off: only "available" with a Download button
+    mode = 'good'
+    const w = await launchExtra({ env, settings: { appAutoUpdate: false } })
+    await openS(w)
+    await w.p.locator('#s-appstatus:has-text("Version 99.9.9 is available")').waitFor({ timeout: 30000 })
+    assert.equal(await w.p.locator('.chip[aria-label="App update"]').count(), 0)
+    assert.ok(!existsSync(join(w.ud, 'app-update', 'new')), 'nothing downloaded yet')
+    await w.p.locator('.panel button:has-text("Download")').click()
+    await w.p.locator('#s-appstatus:has-text("Version 99.9.9 is ready")').waitFor({ timeout: 30000 })
+    assert.ok(existsSync(join(w.ud, 'app-update', 'new', 'Fake.app')))
+    await w.close()
+    assert.ok(hits.includes('/release.json'))
+  } finally { server.close(); rmSync(work, { recursive: true, force: true }) }
 })

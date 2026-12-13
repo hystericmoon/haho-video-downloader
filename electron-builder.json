@@ -10,10 +10,18 @@
     "package.json"
   ],
   "mac": {
-    "target": "dir",
+    "target": [
+      {
+        "target": "zip",
+        "arch": [
+          "arm64"
+        ]
+      }
+    ],
     "identity": null,
     "category": "public.app-category.utilities",
-    "icon": "build/icon.icns"
+    "icon": "build/icon.icns",
+    "artifactName": "Haho-Video-Downloader-${version}-mac-arm64.${ext}"
   },
   "npmRebuild": false,
   "win": {
@@ -38,7 +46,8 @@
         "from": "build/icon.ico",
         "to": "icon.ico"
       }
-    ]
+    ],
+    "artifactName": "Haho-Video-Downloader-Setup-${version}.${ext}"
   },
   "nsis": {
     "oneClick": false,
@@ -46,5 +55,12 @@
     "perMachine": false,
     "createDesktopShortcut": true,
     "shortcutName": "Haho Video Downloader"
-  }
+  },
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "hystericmoon",
+      "repo": "haho-video-downloader"
+    }
+  ]
 }

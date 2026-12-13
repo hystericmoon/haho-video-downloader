@@ -6,7 +6,7 @@ import { isHttpUrl } from '../main/parse'
 import { moveWithin, settleOrder } from '../main/queue'
 import { formatBytes, placeLabel } from '../main/format'
 import { diskDecision } from '../main/alerts'
-import type { ControlAction, ItemAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
+import type { AppUpdateInfo, ControlAction, ItemAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
 import { Card, isMovable, JobCard } from './Cards'
 import { History } from './History'
 import { TypeQuality } from './Options'
@@ -24,7 +24,7 @@ const blank = (id: string, url: string): Card => ({
   live: '', bytes: 0, elapsed: 0, fix: '', items: [], enqueued: false, expanded: false
 })
 
-const DEFAULT_PREFS: Prefs = { maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, notify: true }
+const DEFAULT_PREFS: Prefs = { maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, appAutoUpdate: true, notify: true }
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
 
 export default function App() {
@@ -38,6 +38,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [drag, setDrag] = useState(0)
   const [chip, setChip] = useState<string | null>(null)
+  const [appUp, setAppUp] = useState<AppUpdateInfo | null>(null)
+  const [laterV, setLaterV] = useState('') // version whose chip was hidden until next launch
+  const [askRestart, setAskRestart] = useState(false)
   const [cards, setCards] = useState<Card[]>([])
   const [hint, setHint] = useState('')
   const [sheet, setSheet] = useState<{ data: Playlist; url: string } | null>(null)
@@ -85,10 +88,12 @@ export default function App() {
   useEffect(() => {
     window.api.getSettings().then((s) => {
       setOptionsState(s.options); setFolder(s.folder)
-      setPrefs({ maxParallel: s.maxParallel, speedLimit: s.speedLimit, browser: s.browser, catchLinks: s.catchLinks, autoUpdate: s.autoUpdate, notify: s.notify })
+      setPrefs({ maxParallel: s.maxParallel, speedLimit: s.speedLimit, browser: s.browser, catchLinks: s.catchLinks, autoUpdate: s.autoUpdate, appAutoUpdate: s.appAutoUpdate, notify: s.notify })
     })
     window.api.getToolInfo().then(setTool)
     const off1 = window.api.onTool(setTool)
+    window.api.getAppUpdate().then(setAppUp)
+    const offU = window.api.onAppUpdate((i) => { setAppUp(i); if (i.phase !== 'ready') setAskRestart(false) })
     const off2 = window.api.onProgress((e) => {
       setCards((list) => list.map((c) => {
         if (c.id !== e.id) return c
@@ -103,7 +108,7 @@ export default function App() {
       setTab('downloads'); setSettingsOpen(false)
       setTimeout(() => (document.querySelector(`[data-card="${id}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: 'auto', block: 'center' }), 120)
     })
-    return () => { off1(); off2(); off3() }
+    return () => { off1(); off2(); off3(); offU() }
   }, [])
 
   const setOptions = (p: Partial<FileOptions>) => {
@@ -325,7 +330,7 @@ export default function App() {
   const setPref = async (p: SettingsPatch) => {
     setPrefs((x) => ({ ...x, ...p } as Prefs))
     const n = await window.api.setSettings(p)
-    setPrefs({ maxParallel: n.maxParallel, speedLimit: n.speedLimit, browser: n.browser, catchLinks: n.catchLinks, autoUpdate: n.autoUpdate, notify: n.notify })
+    setPrefs({ maxParallel: n.maxParallel, speedLimit: n.speedLimit, browser: n.browser, catchLinks: n.catchLinks, autoUpdate: n.autoUpdate, appAutoUpdate: n.appAutoUpdate, notify: n.notify })
     if ('catchLinks' in p && !p.catchLinks) setChip(null)
   }
   const checkUpdate = async () => { setTool(await window.api.checkUpdate()) }
@@ -395,6 +400,10 @@ export default function App() {
     }
   }, [])
 
+  const restartNow = async () => { const r = await window.api.installAppUpdate(); if (r === 'busy') setAskRestart(true) }
+  const restartWhenDone = () => { setAskRestart(false); void window.api.restartWhenIdle(true) }
+  const cancelRestart = () => { setAskRestart(false); void window.api.restartWhenIdle(false) }
+  const updateChip = appUp?.phase === 'ready' && laterV !== appUp.latest
   const takeChip = () => { if (!chip) return; dismissed.current.add(chip); const l = chip; setChip(null); startLink(l) }
   const dismissChip = () => { if (chip) dismissed.current.add(chip); setChip(null) }
 
@@ -427,6 +436,31 @@ export default function App() {
             </div>
           )}
           <AnimatePresence initial={false}>
+            {updateChip && appUp && (
+              <motion.div key="update-chip" className="chip glass" role="status" aria-label="App update" initial={{ opacity: 0, y: -8, height: 0 }} animate={{ opacity: 1, y: 0, height: 'auto' }} exit={{ opacity: 0, y: -6, height: 0 }}
+                transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}>
+                <div className="chip-in">
+                  {appUp.waiting ? (
+                    <>
+                      <div className="chip-text"><span className="chip-q">Restarting when downloads finish</span></div>
+                      <button className="pill-btn" onClick={cancelRestart}>Cancel</button>
+                    </>
+                  ) : askRestart ? (
+                    <>
+                      <div className="chip-text"><span className="chip-q">Downloads are running. Restart when they finish?</span></div>
+                      <button className="pill-btn solid" onClick={restartWhenDone}>Restart when done</button>
+                      <button className="pill-btn" onClick={() => setAskRestart(false)}>Cancel</button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="chip-text"><span className="chip-q">Version {appUp.latest} is ready</span></div>
+                      <button className="pill-btn solid" onClick={restartNow}>Restart now</button>
+                      <button className="pill-btn" onClick={() => setLaterV(appUp.latest)}>Later</button>
+                    </>
+                  )}
+                </div>
+              </motion.div>
+            )}
             {chip && (
               <motion.div key="chip" className="chip glass" role="status" initial={{ opacity: 0, y: -8, height: 0 }} animate={{ opacity: 1, y: 0, height: 'auto' }} exit={{ opacity: 0, y: -6, height: 0 }}
                 transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}>
@@ -470,7 +504,7 @@ export default function App() {
       )}
       <AnimatePresence>
         {settingsOpen && (
-          <SettingsPanel key="settings" prefs={prefs} folder={folder} options={options} tool={tool} onPref={setPref} onOptions={setOptions}
+          <SettingsPanel key="settings" appUp={appUp} onAppCheck={() => { void window.api.checkAppUpdate() }} onAppDownload={() => { void window.api.downloadAppUpdate() }} onAppRestart={restartNow} prefs={prefs} folder={folder} options={options} tool={tool} onPref={setPref} onOptions={setOptions}
             onFolder={change} onCheck={checkUpdate} onBack={() => setSettingsOpen(false)} />
         )}
       </AnimatePresence>

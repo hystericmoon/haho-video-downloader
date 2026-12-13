@@ -247,6 +247,7 @@ button:focus-visible, input:focus-visible:not(.field input) { outline: 2px solid
 .s-block { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.04); border: .5px solid rgba(255,255,255,.1); min-width: 0; }
 .s-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .s-label { font-size: 13.5px; font-weight: 500; min-width: 0; }
+.s-actions { display: flex; gap: 8px; flex: none; }
 .s-unit { font-size: 12px; color: rgba(255,255,255,.4); }
 .s-path { font-size: 12.5px; color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; user-select: text; }
 .s-help { font-size: 12px; color: rgba(255,255,255,.4); line-height: 1.4; }

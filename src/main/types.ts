@@ -26,7 +26,8 @@ export interface Settings {
   speedLimit: SpeedLimit
   browser: Browser
   catchLinks: boolean
-  autoUpdate: boolean
+  autoUpdate: boolean // yt-dlp tool updates
+  appAutoUpdate: boolean // the app's own updates
   notify: boolean // system message when a download ends and the window is in the background
   lastUpdateCheck: number // ms since epoch, 0 = never
   options: FileOptions
@@ -92,3 +93,13 @@ export interface EnqueueRequest {
 export type ProgressEvent =
   | { type: 'job'; id: string; patch: Partial<Omit<JobView, 'id' | 'items'>> }
   | { type: 'item'; id: string; index: number; patch: Partial<Omit<ItemView, 'index'>> }
+
+export type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'uptodate' | 'error'
+export interface AppUpdateInfo {
+  current: string // running version
+  latest: string // newer version found, empty when none
+  phase: AppUpdatePhase
+  percent: number
+  message: string // plain error text
+  waiting: boolean // will restart when downloads finish
+}

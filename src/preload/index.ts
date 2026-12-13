@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { ItemAction, EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
+import type { AppUpdateInfo, ItemAction, EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
 
 export type ControlAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' | 'stop'
 const sub = <T>(channel: string, cb: (e: T) => void) => {
@@ -32,6 +32,12 @@ const api = {
   historyClear: (): Promise<void> => ipcRenderer.invoke('historyClear'),
   getToolInfo: (): Promise<ToolInfo> => ipcRenderer.invoke('getToolInfo'),
   checkUpdate: (): Promise<ToolInfo> => ipcRenderer.invoke('checkUpdate'),
+  getAppUpdate: (): Promise<AppUpdateInfo> => ipcRenderer.invoke('getAppUpdate'),
+  checkAppUpdate: (): Promise<AppUpdateInfo> => ipcRenderer.invoke('checkAppUpdate'),
+  downloadAppUpdate: (): Promise<void> => ipcRenderer.invoke('downloadAppUpdate'),
+  installAppUpdate: (): Promise<'restarting' | 'busy' | 'no-write' | 'none'> => ipcRenderer.invoke('installAppUpdate'),
+  restartWhenIdle: (on: boolean): Promise<void> => ipcRenderer.invoke('restartWhenIdle', on),
+  onAppUpdate: (cb: (i: AppUpdateInfo) => void) => sub('appUpdate', cb),
   onProgress: (cb: (e: ProgressEvent) => void) => sub('progress', cb),
   onTool: (cb: (t: ToolInfo) => void) => sub('tool', cb),
   onFocusCard: (cb: (id: string) => void) => sub('focusCard', cb),

@@ -1,4 +1,4 @@
-import type { ItemAction, EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
+import type { AppUpdateInfo, ItemAction, EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
 export type * from '../main/types'
 export type ControlAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' | 'stop'
 declare global {
@@ -25,6 +25,12 @@ declare global {
       historyClear(): Promise<void>
       getToolInfo(): Promise<ToolInfo>
       checkUpdate(): Promise<ToolInfo>
+      getAppUpdate(): Promise<AppUpdateInfo>
+      checkAppUpdate(): Promise<AppUpdateInfo>
+      downloadAppUpdate(): Promise<void>
+      installAppUpdate(): Promise<'restarting' | 'busy' | 'no-write' | 'none'>
+      restartWhenIdle(on: boolean): Promise<void>
+      onAppUpdate(cb: (i: AppUpdateInfo) => void): () => void
       onProgress(cb: (e: ProgressEvent) => void): () => void
       onTool(cb: (t: ToolInfo) => void): () => void
       onFocusCard(cb: (id: string) => void): () => void

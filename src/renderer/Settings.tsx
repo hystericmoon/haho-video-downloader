@@ -1,10 +1,10 @@
 import { motion } from 'motion/react'
 import { browserOptions, isWin, WIN_BROWSER_HINT } from '../main/platform-ui'
-import type { Browser, FileOptions, Settings, SettingsPatch, SpeedLimit, ToolInfo } from './types'
+import type { AppUpdateInfo, Browser, FileOptions, Settings, SettingsPatch, SpeedLimit, ToolInfo } from './types'
 import { OptionsFields, TypeQuality } from './Options'
 import { IBack, Seg, Stepper, Switch } from './ui'
 
-export type Prefs = Pick<Settings, 'maxParallel' | 'speedLimit' | 'browser' | 'catchLinks' | 'autoUpdate' | 'notify'>
+export type Prefs = Pick<Settings, 'maxParallel' | 'speedLimit' | 'browser' | 'catchLinks' | 'autoUpdate' | 'appAutoUpdate' | 'notify'>
 
 const SPEEDS: { id: string; label: string }[] = [{ id: '0', label: 'Off' }, { id: '1', label: '1' }, { id: '5', label: '5' }, { id: '10', label: '10' }, { id: '50', label: '50' }]
 const BROWSERS: { id: Browser; label: string }[] = [
@@ -16,10 +16,26 @@ function toolLine(t: ToolInfo | null): string {
   return `yt-dlp ${t.version} · ${t.source === 'app' ? 'kept up to date by this app' : isWin(window.api.platform) ? 'included with this app' : 'from Homebrew'}`
 }
 
-export function SettingsPanel({ prefs, folder, options, tool, onPref, onOptions, onFolder, onCheck, onBack }: {
+function appLine(u: AppUpdateInfo | null): { text: string; bad: boolean } {
+  if (!u) return { text: '', bad: false }
+  switch (u.phase) {
+    case 'checking': return { text: 'Checking…', bad: false }
+    case 'downloading': return { text: `Downloading ${u.percent}%`, bad: false }
+    case 'ready': return { text: `Version ${u.latest} is ready`, bad: false }
+    case 'available': return { text: `Version ${u.latest} is available`, bad: false }
+    case 'error': return { text: u.message, bad: true }
+    case 'uptodate': return { text: 'Up to date', bad: false }
+    default: return { text: '', bad: false }
+  }
+}
+
+export function SettingsPanel({ appUp, onAppCheck, onAppDownload, onAppRestart, prefs, folder, options, tool, onPref, onOptions, onFolder, onCheck, onBack }: {
+  appUp: AppUpdateInfo | null; onAppCheck: () => void; onAppDownload: () => void; onAppRestart: () => void
   prefs: Prefs; folder: string; options: FileOptions; tool: ToolInfo | null
   onPref: (p: SettingsPatch) => void; onOptions: (p: Partial<FileOptions>) => void; onFolder: () => void; onCheck: () => void; onBack: () => void
 }) {
+  const app = appLine(appUp)
+  const appBusy = appUp?.phase === 'checking' || appUp?.phase === 'downloading'
   const busy = tool?.phase === 'checking' || tool?.phase === 'waiting'
   return (
     <motion.section className="panel" aria-label="Settings" initial={{ x: 36, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 36, opacity: 0 }}
@@ -68,8 +84,23 @@ export function SettingsPanel({ prefs, folder, options, tool, onPref, onOptions,
           <div className="s-help">Shows a message when a download finishes while this window is in the background.</div>
         </section>
 
-        <section className="s-block">
-          <div className="s-top"><span className="s-label" id="s-tool">{toolLine(tool)}</span>
+        <section className="s-block" aria-label="App updates">
+          <div className="s-top"><span className="s-label">App updates</span>
+            <span className="s-unit" id="s-appver">Version {appUp?.current ?? ''}</span></div>
+          <div className="s-top">
+            <span className="s-help" role="status" id="s-appstatus" style={app.bad ? { color: '#ffb4a8' } : undefined}>{app.text}</span>
+            <span className="s-actions">
+              {appUp?.phase === 'available' && <button className="ghost small" onClick={onAppDownload}>Download</button>}
+              {appUp?.phase === 'ready' && <button className="ghost small" onClick={onAppRestart}>Restart now</button>}
+              <button className="ghost small" onClick={onAppCheck} disabled={appBusy}>Check now</button>
+            </span>
+          </div>
+          <Switch label="Update the app automatically" checked={prefs.appAutoUpdate} onChange={(v) => onPref({ appAutoUpdate: v })} />
+        </section>
+
+        <section className="s-block" aria-label="Download tool">
+          <div className="s-top"><span className="s-label">Download tool (yt-dlp)</span></div>
+          <div className="s-top"><span className="s-help" id="s-tool">{toolLine(tool)}</span>
             <button className="ghost small" onClick={onCheck} disabled={busy}>{tool?.phase === 'checking' ? 'Checking' : 'Check for updates'}</button></div>
           <Switch label="Update automatically" checked={prefs.autoUpdate} onChange={(v) => onPref({ autoUpdate: v })} />
           {tool && tool.message && tool.phase !== 'idle' && <div className={`s-help${tool.phase === 'error' ? ' bad' : ''}`} role="status">{tool.message}</div>}

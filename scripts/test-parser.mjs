@@ -5,6 +5,7 @@ import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed,
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
 import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
 import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
+import { compareSemver, isNewer, parseSemver, pickAppAssets, isAllowedUrl, checksumOk, buildInstallScript, shQuote, restartDecision, appRootOf, zipName, DOWNLOAD_PREFIX } from '../src/main/appupdate.ts'
 import { ytdlpCandidates, toolPaths, ytdlpAsset, ytdlpInstallName, killPlan, salvagePlan, salvageArgs, salvageFinalName, isJobPartial, spawnOptions, jsRuntime, runtimeEnv, missingToolsMessage, browserOptions, effectiveBrowser, revealLabel, WIN_BROWSER_HINT } from '../src/main/platform.ts'
 import { avoidReserved } from '../src/main/args.ts'
 import { formatElapsed, formatBytes, qualityLabel, formatRate, displaySpeed, ordinal, placeLabel } from '../src/main/format.ts'
@@ -693,4 +694,87 @@ test('history search: case and accent insensitive', () => {
   assert.equal(searchHistory(list, '  ').length, 3, 'blank shows everything')
   assert.equal(searchHistory(list, 'zzz').length, 0)
   assert.equal(fold('Crème BRÛLÉE'), 'creme brulee')
+})
+
+// ---- app updates (Mac) ----
+test('app update: semver compare', () => {
+  assert.equal(compareSemver('1.2.0', '1.1.9'), 1)
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0)
+  assert.equal(compareSemver('v1.0.1', '1.0.2'), -1)
+  assert.equal(compareSemver('1.10.0', '1.9.0'), 1, 'numbers, not text')
+  assert.equal(compareSemver('2.0.0-beta.1', '2.0.0'), -1, 'pre-release sorts first')
+  assert.equal(compareSemver('x', '1.0.0'), 0, 'not comparable')
+  assert.ok(isNewer('1.1.0', '1.0.0')); assert.ok(!isNewer('1.0.0', '1.0.0')); assert.ok(!isNewer('0.9.0', '1.0.0'))
+  assert.equal(parseSemver('1.2'), null)
+})
+
+const REPO_URL = DOWNLOAD_PREFIX + 'v1.2.0/'
+const relOf = (over = {}) => ({
+  tag_name: 'v1.2.0', draft: false, prerelease: false,
+  assets: [
+    { name: 'Haho-Video-Downloader-1.2.0-mac-arm64.zip', browser_download_url: REPO_URL + 'Haho-Video-Downloader-1.2.0-mac-arm64.zip' },
+    { name: 'SHA256SUMS.txt', browser_download_url: REPO_URL + 'SHA256SUMS.txt' }
+  ], ...over
+})
+test('app update: asset pick and URL allow-list', () => {
+  const a = pickAppAssets(relOf(), '1.0.0')
+  assert.equal(a.version, '1.2.0'); assert.equal(a.zipName, zipName('1.2.0')); assert.ok(a.zipUrl.startsWith(DOWNLOAD_PREFIX)); assert.ok(a.sumsUrl.endsWith('SHA256SUMS.txt'))
+  assert.equal(pickAppAssets(relOf(), '1.2.0'), null, 'same version')
+  assert.equal(pickAppAssets(relOf(), '1.3.0'), null, 'older release')
+  assert.equal(pickAppAssets(relOf({ draft: true }), '1.0.0'), null)
+  assert.equal(pickAppAssets(relOf({ prerelease: true }), '1.0.0'), null)
+  assert.equal(pickAppAssets(relOf({ tag_name: 'nightly' }), '1.0.0'), null)
+  assert.equal(pickAppAssets(relOf({ assets: relOf().assets.slice(0, 1) }), '1.0.0'), null, 'no checksum file')
+  assert.equal(pickAppAssets(relOf({ assets: relOf().assets.slice(1) }), '1.0.0'), null, 'no zip')
+  const evil = relOf({ assets: relOf().assets.map((x) => ({ ...x, browser_download_url: 'https://evil.example/' + x.name })) })
+  assert.equal(pickAppAssets(evil, '1.0.0'), null, 'other host refused')
+  const other = relOf({ assets: relOf().assets.map((x) => ({ ...x, browser_download_url: 'https://github.com/someone/else/releases/download/v1.2.0/' + x.name })) })
+  assert.equal(pickAppAssets(other, '1.0.0'), null, 'other repo refused')
+  assert.equal(pickAppAssets(relOf({ assets: [{ name: 'x' }] }), '1.0.0'), null)
+  assert.equal(pickAppAssets(null, '1.0.0'), null)
+  // test feed: its own origin is allowed, and only when a feed is set
+  const local = relOf({ assets: relOf().assets.map((x) => ({ ...x, browser_download_url: 'http://127.0.0.1:5555/' + x.name })) })
+  assert.equal(pickAppAssets(local, '1.0.0'), null)
+  assert.ok(pickAppAssets(local, '1.0.0', 'http://127.0.0.1:5555/release.json'))
+  assert.equal(pickAppAssets(local, '1.0.0', 'http://127.0.0.1:6666/release.json'), null, 'another port is another origin')
+  assert.ok(!isAllowedUrl('http://127.0.0.1:5555.evil.com/x', 'http://127.0.0.1:5555/f'))
+  assert.ok(isAllowedUrl(DOWNLOAD_PREFIX + 'v1/x.zip'))
+})
+
+test('app update: checksum verify', () => {
+  const data = Buffer.from('zip bytes'), h = sha256(data), n = 'Haho-Video-Downloader-1.2.0-mac-arm64.zip'
+  const sums = `${h}  ${n}\n${'0'.repeat(64)}  other.exe\n`
+  assert.ok(checksumOk(h, sums, n))
+  assert.ok(checksumOk(h.toUpperCase(), sums, n))
+  assert.ok(!checksumOk(sha256(Buffer.from('other')), sums, n), 'wrong sum')
+  assert.ok(!checksumOk(h, sums, 'missing.zip'), 'name not listed')
+  assert.ok(!checksumOk(h, '', n))
+})
+
+test('app update: install script', () => {
+  const sc = buildInstallScript({ pid: 4242, appPath: "/Applications/Haho's Video Downloader.app", newPath: '/Users/a/Library/Application Support/x/app-update/new/Haho Video Downloader.app', cleanupDir: '/Users/a/Library/Application Support/x/app-update', reopen: true })
+  assert.ok(sc.startsWith('#!/bin/sh'))
+  assert.ok(sc.includes('PID=4242'))
+  assert.ok(sc.includes(`OLD='/Applications/Haho'\\''s Video Downloader.app'`), 'single quote escaped')
+  assert.ok(sc.includes("NEW='/Users/a/Library/Application Support/x/app-update/new/Haho Video Downloader.app'"), 'spaces quoted')
+  assert.ok(sc.includes('kill -0 "$PID"'), 'waits for the app')
+  assert.ok(sc.indexOf('mv "$OLD" "$BAK"') < sc.indexOf('ditto "$NEW" "$OLD"'), 'old moved aside before the copy')
+  assert.ok(sc.includes('mv "$BAK" "$OLD"'), 'restores the old app when the copy fails')
+  assert.ok(sc.includes('xattr -dr com.apple.quarantine "$OLD"'))
+  assert.ok(sc.trimEnd().split('\n').slice(-2)[0] === 'open "$OLD"', 'opens the new app at the end')
+  assert.ok(!/\$\(|`/.test(sc.replace(/\$\(\(.*?\)\)/g, '')), 'no command substitution from paths')
+  const quiet = buildInstallScript({ pid: 1, appPath: '/A/B.app', newPath: '/n/B.app', cleanupDir: '/n', reopen: false })
+  assert.ok(!quiet.includes('open "$OLD"'), 'quit-time install does not reopen')
+  const evil = buildInstallScript({ pid: 1, appPath: '/A/$(rm -rf ~).app', newPath: '/n/`x`.app', cleanupDir: '/n', reopen: true })
+  assert.ok(evil.includes("OLD='/A/$(rm -rf ~).app'") && evil.includes("NEW='/n/`x`.app'"), 'dangerous characters stay inside single quotes')
+  assert.equal(shQuote("a'b"), `'a'\\''b'`)
+  assert.equal(appRootOf('/Applications/Haho Video Downloader.app/Contents/MacOS/Haho Video Downloader'), '/Applications/Haho Video Downloader.app')
+  assert.equal(appRootOf('/usr/local/bin/node'), null)
+})
+
+test('app update: restart waits for running downloads', () => {
+  assert.equal(restartDecision([]), 'restart')
+  assert.equal(restartDecision(['done', 'error', 'cancelled', 'paused']), 'restart')
+  assert.equal(restartDecision(['done', 'running']), 'ask')
+  assert.equal(restartDecision(['waiting']), 'ask')
 })

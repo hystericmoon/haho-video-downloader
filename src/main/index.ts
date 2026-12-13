@@ -14,7 +14,8 @@ import { dockPlan, notifyDecision } from './alerts'
 import { isKnownPath } from './play'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
 import { canInstallNow, checkAndInstall, selectTool, shouldAutoCheck, toolCandidates, updateErrorMessage, versionOfAsync } from './updater'
-import type { EnqueueRequest, Fix, FileOptions, HistoryEntry, HistoryView, JobState, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from './types'
+import { applyAppAutoSetting, checkAppUpdate, downloadAppUpdate, getAppUpdate, initAppUpdate, installAppUpdate, setRestartWhenIdle } from './appupdate-ctl'
+import type { AppUpdateInfo, EnqueueRequest, Fix, FileOptions, HistoryEntry, HistoryView, JobState, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from './types'
 
 // Tests set VD_USER_DATA so they never touch real settings.
 // Keep settings, history and yt-dlp in the same folder after the rename.
@@ -24,7 +25,7 @@ else app.setPath('userData', join(app.getPath('appData'), 'video-downloader'))
 function settingsPath() { return join(app.getPath('userData'), 'settings.json') }
 function loadSettings(): Settings {
   const d: Settings = {
-    folder: app.getPath('downloads'), maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, notify: true, lastUpdateCheck: 0,
+    folder: app.getPath('downloads'), maxParallel: 3, speedLimit: 0, browser: 'off', catchLinks: false, autoUpdate: true, appAutoUpdate: true, notify: true, lastUpdateCheck: 0,
     options: { ...DEFAULT_OPTIONS }
   }
   try {
@@ -35,6 +36,7 @@ function loadSettings(): Settings {
     d.browser = effectiveBrowser(normalizeBrowser(j.browser))
     d.catchLinks = j.catchLinks === true
     d.autoUpdate = j.autoUpdate !== false
+    d.appAutoUpdate = j.appAutoUpdate !== false
     d.notify = j.notify !== false
     d.lastUpdateCheck = typeof j.lastUpdateCheck === 'number' ? j.lastUpdateCheck : 0
     // Older versions stored only "quality".
@@ -624,11 +626,13 @@ app.whenReady().then(() => {
     if ('browser' in o) n.browser = effectiveBrowser(normalizeBrowser(o.browser))
     if ('catchLinks' in o) n.catchLinks = o.catchLinks === true
     if ('autoUpdate' in o) n.autoUpdate = o.autoUpdate === true
+    if ('appAutoUpdate' in o) n.appAutoUpdate = o.appAutoUpdate === true
     if ('notify' in o) n.notify = o.notify === true
     if ('options' in o) n.options = normalizeOptions(o.options)
     saveSettings(n)
     if (n.maxParallel > cur.maxParallel) pump()
     if (n.autoUpdate && !cur.autoUpdate) autoCheck()
+    if (n.appAutoUpdate !== cur.appAutoUpdate) applyAppAutoSetting()
     return n
   })
   ipcMain.handle('setOptions', (_e, o: unknown) => { saveSettings({ ...loadSettings(), options: normalizeOptions(o) }) })
@@ -674,6 +678,12 @@ app.whenReady().then(() => {
   ipcMain.handle('historyClear', () => { saveHistory([]) })
   ipcMain.handle('getToolInfo', () => toolInfo)
   ipcMain.handle('checkUpdate', async () => { await runUpdate(); return toolInfo })
+  ipcMain.handle('getAppUpdate', () => getAppUpdate())
+  ipcMain.handle('checkAppUpdate', async () => { await checkAppUpdate(true); return getAppUpdate() })
+  ipcMain.handle('downloadAppUpdate', () => { void downloadAppUpdate() })
+  ipcMain.handle('installAppUpdate', () => installAppUpdate())
+  ipcMain.handle('restartWhenIdle', (_e, on: unknown) => { setRestartWhenIdle(on === true) })
+  initAppUpdate({ userData: app.getPath('userData'), auto: () => loadSettings().appAutoUpdate, states: () => slots().map((s) => s.state), send: (i: AppUpdateInfo) => { if (win && !win.isDestroyed()) win.webContents.send('appUpdate', i) } })
   refreshTool().then(autoCheck)
   setInterval(autoCheck, 3600e3)
   createWindow()
