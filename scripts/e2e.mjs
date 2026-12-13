@@ -346,7 +346,12 @@ test('8. playlist: pick 2 items, numbered files in a subfolder', { timeout: 3000
   assert.equal(await card.locator('.title').innerText(), title)
   assert.equal(await page.locator('.card.group').count(), 1, 'one group card only')
   assert.equal(await card.locator('.sub').count(), 2)
-  await page.waitForFunction(() => /1 of 2 done|[01] of 2 done/.test(document.querySelector('.card.group')?.textContent || ''), null, { timeout: 120000 })
+  // While the batch runs: one video shows as running, then the count moves to 1 before the batch ends.
+  await card.locator('.sub.running').first().waitFor({ timeout: 120000 })
+  await page.waitForFunction(() => {
+    const t = document.querySelector('.card.group')?.textContent || ''
+    return /1 of 2 done/.test(t) && !!document.querySelector('.card.group.running, .card.group .sub.running')
+  }, null, { timeout: 180000 })
   await shot1('playlist-group-expanded.png'); await shot2('playlist-group-expanded.png')
   await assertLayout('group card expanded')
   assert.ok(await longText('.card.group .title')); assert.ok(await longText('.card.group .sub-t'))

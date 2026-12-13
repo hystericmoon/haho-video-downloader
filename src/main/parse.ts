@@ -3,7 +3,7 @@ import type { Browser, Fix } from './types.ts'
 
 export type ParsedLine =
   | { kind: 'progress'; percent: number; speed: string; eta: string }
-  | { kind: 'meta'; title: string; thumbnail: string; filename: string; site: string; domain: string }
+  | { kind: 'meta'; title: string; thumbnail: string; filename: string; site: string; domain: string; index: number }
   | { kind: 'file'; path: string }
   | { kind: 'item'; pos: number; total: number }
   | null
@@ -31,7 +31,8 @@ export function parseLine(line: string): ParsedLine {
       const j = JSON.parse(l.slice(7))
       return {
         kind: 'meta', title: String(j.title ?? ''), thumbnail: String(j.thumbnail ?? ''), filename: String(j.filename ?? ''),
-        site: String(j.extractor_key ?? ''), domain: String(j.webpage_url_domain ?? '').replace(/^www\./, '')
+        site: String(j.extractor_key ?? ''), domain: String(j.webpage_url_domain ?? '').replace(/^www\./, ''),
+        index: typeof j.playlist_index === 'number' ? j.playlist_index : Number(j.playlist_index) || 0
       }
     } catch {
       return null

@@ -278,6 +278,11 @@ function runJob(j: Job) {
       cur = runIdx[p.pos - 1] ?? 0; maxPct = 0
       if (cur) itemPatch(j, cur, { status: 'running', percent: 0 })
     } else if (p.kind === 'meta') {
+      // yt-dlp is quiet (because of --print), so the playlist position comes from the meta line.
+      if (pl && p.index && pl.indexes.includes(p.index) && p.index !== cur) {
+        cur = p.index; maxPct = 0
+        itemPatch(j, cur, { status: 'running', percent: 0, ...(p.title ? { title: p.title } : {}) })
+      }
       j.filename = p.filename
       if (!pl) { j.title = p.title || j.title; j.thumbnail = p.thumbnail || j.thumbnail; j.site = p.site || j.site; j.domain = p.domain || j.domain; jobPatch(j, { title: p.title, thumbnail: p.thumbnail, site: p.site, domain: p.domain }) }
       else if (p.domain) { j.site = p.site || j.site; j.domain = p.domain; jobPatch(j, { domain: p.domain, site: p.site }) }

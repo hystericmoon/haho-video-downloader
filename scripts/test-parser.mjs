@@ -32,6 +32,8 @@ test('parseLine', () => {
   assert.deepEqual(parseLine('[download] Downloading item 3 of 12'), { kind: 'item', pos: 3, total: 12 })
   assert.equal(parseLine('[download] Destination: x'), null)
   assert.equal(parseLine('VDMETA {broken'), null)
+  assert.equal(parseLine('VDMETA {"title":"a","playlist_index":7}').index, 7, 'playlist position read from meta')
+  assert.equal(parseLine('VDMETA {"title":"a","playlist_index":null}').index, 0, 'no position for single videos')
   assert.equal(errorLineId('ERROR: [youtube] abc123: Video unavailable'), 'abc123')
   assert.equal(errorLineId('ERROR: unable to download'), '')
 })

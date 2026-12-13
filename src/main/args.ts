@@ -205,7 +205,7 @@ export function buildArgs(a: ArgInput): string[] {
   args.push(
     '-o', out,
     '--progress-template', 'download:VDPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
-    '--print', 'before_dl:VDMETA %(.{title,thumbnail,filename,extractor_key,webpage_url_domain})j',
+    '--print', 'before_dl:VDMETA %(.{title,thumbnail,filename,extractor_key,webpage_url_domain,playlist_index})j',
     '--print', 'after_move:VDFILE %(filepath)s',
     '--', a.url
   )
