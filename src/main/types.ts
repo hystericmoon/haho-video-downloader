@@ -54,7 +54,7 @@ export interface HistoryEntry {
 }
 export interface HistoryView extends HistoryEntry { exists: boolean }
 
-export interface PlaylistItem { index: number; id: string; title: string; duration: number | null; thumbnail: string }
+export interface PlaylistItem { index: number; id: string; title: string; duration: number | null; thumbnail: string; url: string }
 
 export type ProbeResult =
   | { kind: 'video'; title: string; thumbnail: string; site: string; domain: string; live?: 'live' | 'upcoming' }
@@ -65,9 +65,10 @@ export type ProbeResult =
 export type Fix = '' | 'fulldisk'
 // 'upcoming' lives only in the window: a scheduled stream that is not queued yet.
 export type JobState = 'probing' | 'waiting' | 'running' | 'paused' | 'done' | 'error' | 'cancelled' | 'upcoming'
-export type ItemStatus = 'pending' | 'running' | 'done' | 'error'
+export type ItemStatus = 'waiting' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'
+export type ItemAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove'
 
-export interface ItemView { index: number; id: string; title: string; duration: number | null; thumbnail: string; status: ItemStatus; percent: number; message: string }
+export interface ItemView { index: number; id: string; title: string; duration: number | null; thumbnail: string; status: ItemStatus; percent: number; speed: string; eta: string; path: string; message: string }
 
 export interface JobView {
   id: string; url: string; kind: 'single' | 'playlist'; state: JobState
@@ -81,7 +82,7 @@ export interface EnqueueRequest {
   id: string; url: string; options: FileOptions
   live?: boolean; wait?: boolean
   meta?: { title: string; thumbnail: string; site: string; domain: string }
-  playlist?: { title: string; indexes: number[]; ids: string[] }
+  playlist?: { title: string; indexes: number[]; ids: string[]; urls?: string[] }
 }
 
 export type ProgressEvent =

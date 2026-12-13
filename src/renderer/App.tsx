@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { DEFAULT_OPTIONS, validateCut } from '../main/args'
 import { domainOf, linkFromDrop, shouldOfferLink } from '../main/link'
-import type { ControlAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
+import type { ControlAction, ItemAction, FileOptions, PlaylistItem, ProbeResult, SettingsPatch, ToolInfo } from './types'
 import { Card, JobCard } from './Cards'
 import { History } from './History'
 import { QUALITY_OPTIONS } from './Options'
@@ -58,7 +58,9 @@ export default function App() {
       setCards((list) => list.map((c) => {
         if (c.id !== e.id) return c
         if (e.type === 'job') return { ...c, ...e.patch }
-        return { ...c, items: c.items.map((it) => (it.index === e.index ? { ...it, ...e.patch } : it)) }
+        // A thumbnail from the download only fills a gap. The one from the list stays.
+        const { thumbnail, ...rest } = e.patch
+        return { ...c, items: c.items.map((it) => (it.index === e.index ? { ...it, ...rest, ...(thumbnail && !it.thumbnail ? { thumbnail } : {}) } : it)) }
       }))
     })
     return () => { off1(); off2() }
@@ -128,11 +130,11 @@ export default function App() {
     const id = crypto.randomUUID()
     const card: Card = {
       ...blank(id, link), kind: 'playlist', state: 'waiting', title: data.title, thumbnail: data.thumbnail, site: data.site, domain: data.domain, expanded: true,
-      items: items.map((i) => ({ index: i.index, id: i.id, title: i.title, duration: i.duration, thumbnail: i.thumbnail, status: 'pending' as const, percent: 0, message: '' }))
+      items: items.map((i) => ({ index: i.index, id: i.id, title: i.title, duration: i.duration, thumbnail: i.thumbnail, status: 'waiting' as const, percent: 0, speed: '', eta: '', path: '', message: '' }))
     }
     setCards((l) => [card, ...l])
     setUrl('')
-    const res = await window.api.enqueue({ id, url: link, options: optionsRef.current, playlist: { title: data.title, indexes: items.map((i) => i.index), ids: items.map((i) => i.id) } })
+    const res = await window.api.enqueue({ id, url: link, options: optionsRef.current, playlist: { title: data.title, indexes: items.map((i) => i.index), ids: items.map((i) => i.id), urls: items.map((i) => i.url) } })
     if (res.ok) patchCard(id, { enqueued: true })
     else patchCard(id, { state: 'error', message: res.error })
   }
@@ -142,6 +144,14 @@ export default function App() {
       const c = cardsRef.current.find((x) => x.id === id)
       if (a === 'retry' && c && !c.enqueued) { patchCard(id, { state: 'probing', message: '' }); begin(id, c.url); return }
       window.api.control(id, a)
+    },
+    controlItem: (id: string, index: number, a: ItemAction) => {
+      window.api.controlItem(id, index, a)
+      if (a === 'remove') setCards((l) => l.flatMap((c) => {
+        if (c.id !== id) return [c]
+        const items = c.items.filter((i) => i.index !== index)
+        return items.length ? [{ ...c, items }] : []
+      }))
     },
     remove: (id: string) => { window.api.control(id, 'remove'); setCards((l) => l.filter((c) => c.id !== id)) },
     toggle: (id: string) => setCards((l) => l.map((c) => (c.id === id ? { ...c, expanded: !c.expanded } : c))),

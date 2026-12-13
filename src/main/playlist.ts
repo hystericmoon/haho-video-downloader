@@ -1,5 +1,6 @@
 // Pure helpers for the "is this a playlist?" probe.
 import { cookiesArgs } from './args.ts'
+import { isHttpUrl } from './parse.ts'
 import type { Browser, PlaylistItem, ProbeResult } from './types.ts'
 
 export const PLAYLIST_CAP = 500
@@ -26,6 +27,14 @@ const thumbOf = (e: J): string => {
   if (typeof e.thumbnail === 'string') return e.thumbnail
   const t = Array.isArray(e.thumbnails) ? e.thumbnails.filter((x: J) => typeof x?.url === 'string') : []
   return t.length ? String(t[t.length - 1].url) : ''
+}
+
+// The address of one entry, so it can be downloaded on its own. Empty when it cannot be known.
+export function entryUrl(e: J, domain: string): string {
+  for (const u of [e.url, e.webpage_url]) if (typeof u === 'string' && isHttpUrl(u)) return u.trim()
+  const id = String(e.id ?? '')
+  if (id && /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(domain)) return `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`
+  return ''
 }
 
 // Live now, or scheduled for later. Empty for a normal video.
@@ -57,7 +66,8 @@ export function parseProbe(j: J, url: string): ProbeResult {
       id: String(e.id ?? ''),
       title: String(e.title ?? e.id ?? `Video ${i + 1}`),
       duration: typeof e.duration === 'number' ? e.duration : null,
-      thumbnail: thumbOf(e)
+      thumbnail: thumbOf(e),
+      url: entryUrl(e, domain)
     })
   })
   return {

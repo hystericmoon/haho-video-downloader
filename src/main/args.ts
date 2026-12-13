@@ -142,7 +142,8 @@ export interface ArgInput {
   ffmpeg: string
   nodePath?: string
   jsRuntimeSupported?: boolean
-  playlist?: { title: string; indexes: number[] }
+  // One video of a batch. `url` is then the video itself. With viaPlaylist the url is the list and only this position is taken.
+  batch?: { title: string; index: number; siteUrl: string; viaPlaylist?: boolean }
   resume?: boolean
   browser?: Browser
   speedLimit?: number
@@ -164,9 +165,8 @@ export function buildArgs(a: ArgInput): string[] {
   const audio = o.quality === 'audio'
   const args = ['--ignore-config', '--newline', '--no-colors', '--no-simulate', '--progress', '--ffmpeg-location', a.ffmpeg]
   if (a.nodePath && a.jsRuntimeSupported) args.push('--js-runtimes', `node:${a.nodePath}`)
-  if (a.playlist) {
-    const idx = [...new Set(a.playlist.indexes)].sort((x, y) => x - y)
-    args.push('--yes-playlist', '--ignore-errors', '--playlist-items', idx.join(','))
+  if (a.batch?.viaPlaylist) {
+    args.push('--yes-playlist', '--playlist-items', String(a.batch.index))
   } else {
     args.push('--no-playlist')
   }
@@ -198,9 +198,9 @@ export function buildArgs(a: ArgInput): string[] {
   const cut = validateCut(o.from, o.to)
   if (cut.ok && cut.section) args.push('--download-sections', cut.section, '--force-keyframes-at-cuts')
 
-  const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.url))}`
-  const out = a.playlist
-    ? `${base}/${escTemplate(safeFolderName(a.playlist.title))}/%(playlist_index)03d - %(title)s.%(ext)s`
+  const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.batch?.siteUrl ?? a.url))}`
+  const out = a.batch
+    ? `${base}/${escTemplate(safeFolderName(a.batch.title))}/${String(a.batch.index).padStart(3, '0')} - %(title)s.%(ext)s`
     : `${base}/%(title)s.%(ext)s`
   args.push(
     '-o', out,

@@ -1,21 +1,24 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { formatBytes, formatElapsed } from '../main/format'
-import type { ControlAction, ItemView, JobView } from './types'
+import { formatSpeed, sortRows, summarize, summaryText } from '../main/queue'
+import type { BatchSummary } from '../main/queue'
+import type { ControlAction, ItemAction, ItemView, JobView } from './types'
 import { Badge, IChevron, IClose, IconBtn, IPause, IPlay, IRetry, IStop } from './ui'
 import { revealLabel } from '../main/platform-ui'
 
 export interface Card extends JobView { enqueued: boolean; expanded: boolean }
-export interface CardActions { control: (id: string, a: ControlAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void }
+export interface CardActions { control: (id: string, a: ControlAction) => void; controlItem: (id: string, index: number, a: ItemAction) => void; remove: (id: string) => void; toggle: (id: string) => void; wait: (id: string) => void }
 
 const spring = { type: 'spring', stiffness: 420, damping: 34, mass: 0.8 } as const
 
 function Percent({ value }: { value: number }) {
+  const reduce = useReducedMotion()
   const n = Math.round(value)
   return (
     <span className="percent" aria-label={`${n} percent`}>
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span key={n} initial={{ y: 6, opacity: 0, scale: 0.9 }} animate={{ y: 0, opacity: 1, scale: 1 }}
-          exit={{ y: -6, opacity: 0 }} transition={{ duration: 0.18 }} style={{ display: 'inline-block' }}>{n}</motion.span>
+          exit={{ y: -6, opacity: 0 }} transition={{ duration: reduce ? 0 : 0.18 }} style={{ display: 'inline-block' }}>{n}</motion.span>
       </AnimatePresence>%
     </span>
   )
@@ -32,8 +35,19 @@ function Check() {
   )
 }
 
-function Actions({ c, a }: { c: Card; a: CardActions }) {
+function Actions({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary | null }) {
   const s = c.state
+  if (sum) {
+    const active = sum.running + sum.waiting + sum.paused > 0
+    return (
+      <div className="actions">
+        {sum.running + sum.waiting > 0 && <IconBtn tip="Pause all" onClick={() => a.control(c.id, 'pause')}><IPause /></IconBtn>}
+        {sum.paused > 0 && <IconBtn tip="Resume all" onClick={() => a.control(c.id, 'resume')}><IPlay /></IconBtn>}
+        {active && <IconBtn tip="Cancel all" onClick={() => a.control(c.id, 'cancel')}><IStop /></IconBtn>}
+        {!active && <IconBtn tip="Remove from list" onClick={() => a.remove(c.id)}><IClose /></IconBtn>}
+      </div>
+    )
+  }
   return (
     <div className="actions">
       {(s === 'running' || s === 'waiting') && c.live !== 'live' && <IconBtn tip="Pause" onClick={() => a.control(c.id, 'pause')}><IPause /></IconBtn>}
@@ -47,19 +61,12 @@ function Actions({ c, a }: { c: Card; a: CardActions }) {
 }
 
 function Bar({ value, paused }: { value: number; paused?: boolean }) {
-  return <div className={`bar${paused ? ' paused' : ''}`}><motion.div className="fill" animate={{ width: `${value}%` }} transition={{ duration: 0.25, ease: 'easeOut' }} /></div>
+  const reduce = useReducedMotion()
+  return <div className={`bar${paused ? ' paused' : ''}`}><motion.div className="fill" initial={false} animate={{ width: `${value}%` }} transition={{ duration: reduce ? 0 : 0.35, ease: 'easeOut' }} /></div>
 }
 
-const itemCounts = (c: Card) => {
-  const done = c.items.filter((i) => i.status === 'done').length
-  const failed = c.items.filter((i) => i.status === 'error').length
-  return { done, failed, total: c.items.length }
-}
-
-function Status({ c, a }: { c: Card; a: CardActions }) {
-  const { done, failed, total } = itemCounts(c)
-  const isGroup = c.kind === 'playlist'
-  const count = isGroup ? `${done} of ${total} done${failed ? ` · ${failed} failed` : ''}` : ''
+function Status({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary | null }) {
+  if (sum) return <GroupStatus c={c} a={a} sum={sum} />
   if (c.state === 'upcoming') return (
     <div className="row meta"><span>Starts later</span>
       <button className="pill-btn" onClick={() => a.wait(c.id)}>Wait and record</button></div>
@@ -72,45 +79,85 @@ function Status({ c, a }: { c: Card; a: CardActions }) {
       <button className="pill-btn stop" onClick={() => a.control(c.id, 'stop')}>Stop recording</button>
     </div>
   )
-  if (c.state === 'waiting') return <div className="meta">{['Waiting', count].filter(Boolean).join(' · ')}</div>
-  if (c.state === 'paused') return <div className="row meta"><span>{['Paused', count].filter(Boolean).join(' · ')}</span>{c.percent > 0 && <Percent value={c.percent} />}</div>
+  if (c.state === 'waiting') return <div className="meta">Waiting</div>
+  if (c.state === 'paused') return <div className="row meta"><span>Paused</span>{c.percent > 0 && <Percent value={c.percent} />}</div>
   if (c.state === 'probing') return <div className="meta">Checking link</div>
   if (c.state === 'running') {
     const left = [c.speed, c.eta && `${c.eta} left`].filter(Boolean).join(' · ')
-    return <div className="row meta"><span>{isGroup ? [count, c.speed].filter(Boolean).join(' · ') : left || 'Starting'}</span><Percent value={c.percent} /></div>
+    return <div className="row meta"><span>{left || 'Starting'}</span><Percent value={c.percent} /></div>
   }
   if (c.state === 'done') return (
-    <div className="row meta"><span className="ok"><Check /> {isGroup ? count : 'Saved'}</span>
+    <div className="row meta"><span className="ok"><Check /> Saved</span>
       <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>{revealLabel(window.api.platform)}</button></div>
   )
-  if (c.state === 'cancelled') return <div className="meta">Cancelled{isGroup && done ? ` · ${count}` : ''}</div>
+  if (c.state === 'cancelled') return <div className="meta">Cancelled</div>
   return (
-    <div className="error-text">{c.message}{isGroup && done ? ` (${count})` : ''}
+    <div className="error-text">{c.message}
       {c.fix === 'fulldisk' && <> <button className="text-btn" onClick={() => window.api.openFullDisk()}>Open Full Disk Access</button></>}
     </div>
   )
 }
 
-function SubRow({ it }: { it: ItemView }) {
+// The status of a batch: counts, combined speed and time left, and a button for the videos that did not finish.
+function GroupStatus({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary }) {
+  const text = summaryText(sum)
+  const retryable = sum.failed + sum.cancelled
+  const info = [formatSpeed(sum.speed), sum.etaSec !== null && sum.running ? `${formatElapsed(sum.etaSec)} left` : ''].filter(Boolean).join(' · ')
+  const showPct = c.state === 'running' || c.state === 'paused' || (c.state === 'waiting' && sum.percent > 0)
   return (
-    <li className={`sub ${it.status}`}>
-      <span className="sub-n">{it.index}</span>
-      <span className="sub-t" title={it.title}>{it.title}</span>
-      <span className="sub-s">
-        {it.status === 'running' && <Percent value={it.percent} />}
-        {it.status === 'done' && <span className="ok">Done</span>}
-        {it.status === 'error' && <span className="error-text">Failed</span>}
-      </span>
-      {it.status === 'running' && <div className="sub-bar"><Bar value={it.percent} /></div>}
-      {it.status === 'error' && <div className="sub-reason error-text">{it.message}</div>}
-    </li>
+    <>
+      <div className="row meta">
+        {c.state === 'done' ? <span className="ok sum"><Check /> {text}</span> : <span className="sum">{text}</span>}
+        {showPct && <Percent value={sum.percent} />}
+        {c.state === 'done' && <button className="text-btn" onClick={() => window.api.revealInFinder(c.path)}>{revealLabel(window.api.platform)}</button>}
+      </div>
+      {c.state === 'error' && <div className="error-text">{c.message}{c.fix === 'fulldisk' && <> <button className="text-btn" onClick={() => window.api.openFullDisk()}>Open Full Disk Access</button></>}</div>}
+      {(info || retryable > 0) && (
+        <div className="row meta"><span>{info}</span>
+          {retryable > 0 && <button className="pill-btn" onClick={() => a.control(c.id, 'retry')}>Retry failed</button>}</div>
+      )}
+    </>
+  )
+}
+
+function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
+  const reduce = useReducedMotion()
+  const st = it.status
+  const act = (x: ItemAction) => () => a.controlItem(c.id, it.index, x)
+  const left = st === 'running' ? [it.speed, it.eta && `${it.eta} left`].filter(Boolean).join(' · ') || 'Starting'
+    : st === 'waiting' ? 'Waiting' : st === 'paused' ? 'Paused' : st === 'cancelled' ? 'Cancelled' : ''
+  return (
+    <motion.li layout={reduce ? false : 'position'} className={`sub ${st}`}
+      initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.97 }}
+      transition={reduce ? { duration: 0 } : { layout: spring, opacity: { duration: 0.2 } }}>
+      <div className="sub-thumb">{it.thumbnail ? <img src={it.thumbnail} alt="" draggable={false} /> : <div className="thumb-empty" />}</div>
+      <div className="sub-body">
+        <div className="sub-top"><span className="sub-n">{it.index}</span><span className="sub-t" title={it.title}>{it.title}</span></div>
+        {(st === 'running' || st === 'paused') && <Bar value={it.percent} paused={st === 'paused'} />}
+        <div className="sub-meta">
+          {st === 'done' ? <span className="ok">Done</span>
+            : st === 'error' ? <span className="error-text sub-err" title={it.message}>{it.message || 'Failed'}</span>
+            : <span>{left}</span>}
+          {(st === 'running' || (st === 'paused' && it.percent > 0)) && <Percent value={it.percent} />}
+        </div>
+      </div>
+      <div className="actions sub-actions">
+        {(st === 'waiting' || st === 'running') && <IconBtn tip="Pause video" onClick={act('pause')}><IPause /></IconBtn>}
+        {st === 'paused' && <IconBtn tip="Resume video" onClick={act('resume')}><IPlay /></IconBtn>}
+        {(st === 'error' || st === 'cancelled') && <IconBtn tip="Retry video" onClick={act('retry')}><IRetry /></IconBtn>}
+        {(st === 'waiting' || st === 'running' || st === 'paused') && <IconBtn tip="Cancel video" onClick={act('cancel')}><IStop /></IconBtn>}
+        <IconBtn tip="Remove video" onClick={act('remove')}><IClose /></IconBtn>
+      </div>
+    </motion.li>
   )
 }
 
 export function JobCard({ c, a }: { c: Card; a: CardActions }) {
   const reduce = useReducedMotion()
   const group = c.kind === 'playlist'
-  const showBar = (c.state === 'running' && c.live !== 'live') || c.state === 'paused' || (group && c.state === 'waiting' && c.percent > 0)
+  const sum = group ? summarize(c.items) : null
+  const percent = sum ? sum.percent : c.percent
+  const showBar = (c.state === 'running' && c.live !== 'live') || c.state === 'paused' || (group && c.state === 'waiting' && percent > 0)
   const title = c.title || (c.state === 'error' ? 'Could not download' : 'Getting video details')
   const err = c.state === 'error'
   return (
@@ -123,15 +170,15 @@ export function JobCard({ c, a }: { c: Card; a: CardActions }) {
         <div className="body">
           <div className="row">
             <div className="title" title={title}>{title}</div>
-            <Actions c={c} a={a} />
+            <Actions c={c} a={a} sum={sum} />
           </div>
           <div className="row badges"><Badge domain={c.domain} site={c.site} />
             {c.live === 'live' && (c.state === 'running' || c.state === 'waiting') && <span className="live-badge"><i className="live-dot" />Live</span>}
             {group && <button className="text-btn expand" aria-expanded={c.expanded} aria-label={c.expanded ? 'Hide videos' : 'Show videos'} onClick={() => a.toggle(c.id)}>
               {c.expanded ? 'Hide videos' : 'Show videos'} <motion.span className="chev" animate={{ rotate: c.expanded ? 180 : 0 }} transition={{ duration: reduce ? 0 : 0.2 }}><IChevron /></motion.span></button>}
           </div>
-          {showBar && <Bar value={c.percent} paused={c.state === 'paused'} />}
-          <Status c={c} a={a} />
+          {showBar && <Bar value={percent} paused={c.state === 'paused'} />}
+          <Status c={c} a={a} sum={sum} />
         </div>
       </div>
       {group && (
@@ -139,7 +186,9 @@ export function JobCard({ c, a }: { c: Card; a: CardActions }) {
           {c.expanded && (
             <motion.ul className="subs" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
               transition={{ duration: reduce ? 0 : 0.28, ease: [0.32, 0.72, 0, 1] }}>
-              {c.items.map((it) => <SubRow key={it.index} it={it} />)}
+              <AnimatePresence initial={false} mode="popLayout">
+                {sortRows(c.items).map((it) => <SubRow key={it.index} c={c} it={it} a={a} />)}
+              </AnimatePresence>
             </motion.ul>
           )}
         </AnimatePresence>

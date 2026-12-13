@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
+import type { ItemAction, EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
 
 export type ControlAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' | 'stop'
 const sub = <T>(channel: string, cb: (e: T) => void) => {
@@ -19,6 +19,7 @@ const api = {
   probe: (id: string, url: string): Promise<ProbeResult> => ipcRenderer.invoke('probe', { id, url }),
   enqueue: (req: EnqueueRequest): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('enqueue', req),
   control: (id: string, action: ControlAction): Promise<void> => ipcRenderer.invoke('control', id, action),
+  controlItem: (id: string, index: number, action: ItemAction): Promise<void> => ipcRenderer.invoke('controlItem', id, index, action),
   revealInFinder: (p: string): Promise<void> => ipcRenderer.invoke('revealInFinder', p),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('readClipboard'),
   copyText: (t: string): Promise<void> => ipcRenderer.invoke('copyText', t),

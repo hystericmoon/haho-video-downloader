@@ -4,14 +4,15 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs
 import { join, basename, dirname, extname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
-import { buildArgs, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, validateCut } from './args'
+import { buildArgs, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, safeFolderName, siteFolderName, validateCut } from './args'
 import { buildProbeArgs, parseProbe } from './playlist'
 import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, salvagePlan, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
-import { clampParallel, pickToStart } from './queue'
+import { clampParallel, groupState, itemNext, pickToStart } from './queue'
+import type { ItemCmd, ItemState } from './queue'
 import { qualityLabel } from './format'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
 import { canInstallNow, checkAndInstall, selectTool, shouldAutoCheck, toolCandidates, updateErrorMessage, versionOfAsync } from './updater'
-import type { EnqueueRequest, FileOptions, HistoryEntry, HistoryView, JobState, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from './types'
+import type { EnqueueRequest, Fix, FileOptions, HistoryEntry, HistoryView, JobState, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from './types'
 
 // Tests set VD_USER_DATA so they never touch real settings.
 // Keep settings, history and yt-dlp in the same folder after the rename.
@@ -71,7 +72,7 @@ function jsRuntimeSupported(ytdlp: string): boolean { return jsFlagCache.get(ytd
 let updating = false, updatePending = false
 async function runUpdate() {
   if (updating) return
-  if (!canInstallNow([...jobs.values()].map((j) => j.state))) { updatePending = true; setTool({ phase: 'waiting', message: 'Waiting for downloads to finish' }); return }
+  if (!canInstallNow(slots().map((s) => s.state))) { updatePending = true; setTool({ phase: 'waiting', message: 'Waiting for downloads to finish' }); return }
   updatePending = false; updating = true
   setTool({ phase: 'checking', message: 'Checking for updates' })
   try {
@@ -137,24 +138,35 @@ function probe(id: string, url: string): Promise<ProbeResult> {
 }
 
 // ---- download queue ----
+// A batch (playlist or several links) is one card with one download process per video.
+interface Item {
+  index: number; id: string; url: string
+  state: ItemState
+  child?: ChildProcess
+  stopping: null | 'pause' | 'cancel' | 'remove'
+  filename: string; resumed: boolean
+  path: string; size: number; message: string; fix: Fix
+}
 interface Job {
   id: string; url: string; options: FileOptions; folder: string
-  playlist: { title: string; indexes: number[]; ids: string[] } | null
+  batch: { title: string } | null
+  items: Item[]
   state: JobState
   child?: ChildProcess
   stopping: null | 'pause' | 'cancel' | 'remove' | 'stop'
   filename: string
-  done: Set<number>; failed: Map<number, string>
   resumed: boolean
   live: boolean; wait: boolean
   title: string; thumbnail: string; site: string; domain: string
   path: string; size: number
+  historyId: string
 }
 const jobs = new Map<string, Job>()
 
 const jobPatch = (j: Job, patch: Extract<ProgressEvent, { type: 'job' }>['patch']) => send({ type: 'job', id: j.id, patch })
 const itemPatch = (j: Job, index: number, patch: Extract<ProgressEvent, { type: 'item' }>['patch']) => send({ type: 'item', id: j.id, index, patch })
 function setState(j: Job, state: JobState, extra: Extract<ProgressEvent, { type: 'job' }>['patch'] = {}) { j.state = state; jobPatch(j, { state, ...extra }) }
+function setItem(j: Job, it: Item, state: ItemState, extra: Extract<ProgressEvent, { type: 'item' }>['patch'] = {}) { it.state = state; itemPatch(j, it.index, { status: state, ...extra }) }
 
 // ---- history ----
 const historyPath = () => join(app.getPath('userData'), 'history.json')
@@ -170,11 +182,11 @@ function saveHistory(list: HistoryEntry[]) {
 function endJob(j: Job, state: 'done' | 'error' | 'cancelled', extra: Extract<ProgressEvent, { type: 'job' }>['patch'] = {}) {
   setState(j, state, extra)
   const e: HistoryEntry = {
-    id: randomUUID(), title: j.title || j.url, url: j.url, site: j.site, domain: j.domain, thumbnail: j.thumbnail,
+    id: j.batch ? (j.historyId ||= randomUUID()) : randomUUID(), title: j.title || j.url, url: j.url, site: j.site, domain: j.domain, thumbnail: j.thumbnail,
     path: state === 'done' ? (extra.path || j.path || j.folder) : '', size: state === 'done' ? j.size : 0, date: Date.now(),
     quality: qualityLabel(j.options, j.live), status: state
   }
-  if (j.playlist) e.count = j.done.size
+  if (j.batch) e.count = j.items.filter((i) => i.state === 'done').length
   if (state === 'error' && extra.message) e.message = extra.message
   saveHistory(addEntry(getHistory(), e))
 }
@@ -233,29 +245,33 @@ async function salvageRecording(j: Job, ffmpeg: string): Promise<string> {
   return ok
 }
 
+// Every download process the app may start: single videos and the videos of batches, in list order.
+interface Slot { j: Job; it?: Item; state: string }
+const slots = (): Slot[] => [...jobs.values()].flatMap((j): Slot[] => (j.batch ? j.items.map((it) => ({ j, it, state: it.state })) : [{ j, state: j.state }]))
+
 function pump() {
-  const list = [...jobs.values()]
-  if (updatePending && canInstallNow(list.map((j) => j.state))) { runUpdate(); return }
-  for (const i of pickToStart(list.map((j) => j.state), loadSettings().maxParallel)) runJob(list[i])
+  const list = slots()
+  if (updatePending && canInstallNow(list.map((s) => s.state))) { runUpdate(); return }
+  for (const i of pickToStart(list.map((s) => s.state), loadSettings().maxParallel)) {
+    const s = list[i]
+    if (s.it) runItem(s.j, s.it)
+    else runJob(s.j)
+  }
 }
 
 function runJob(j: Job) {
   const ytdlp = ytdlpPath(), ffmpeg = findTool('ffmpeg')
   if (!ytdlp || !ffmpeg) { endJob(j, 'error', { message: missingToolsMessage() }); return }
   const st = loadSettings()
-  const pl = j.playlist
-  const runIdx = pl ? pl.indexes.filter((i) => !j.done.has(i)) : []
-  if (pl && runIdx.length === 0) { finishPlaylist(j, 0, '', st.browser); return }
   const js = jsInfo()
   const args = buildArgs({
     url: j.url, options: j.options, folder: j.folder, ffmpeg, nodePath: js.path,
-    jsRuntimeSupported: jsRuntimeSupported(ytdlp), playlist: pl ? { title: pl.title, indexes: runIdx } : undefined, resume: j.resumed,
+    jsRuntimeSupported: jsRuntimeSupported(ytdlp), resume: j.resumed,
     browser: st.browser, speedLimit: st.speedLimit, live: j.live ? { wait: j.wait } : undefined
   })
   ;(globalThis as any).__vdLastArgs = args // for tests
   j.state = 'running'; j.stopping = null
   jobPatch(j, { state: 'running', message: '', speed: '', eta: '', fix: '' })
-  if (pl) for (const i of runIdx) { j.failed.delete(i); itemPatch(j, i, { status: 'pending', message: '' }) }
   const child = spawn(ytdlp, args, { stdio: ['ignore', 'pipe', 'pipe'], env: runtimeEnv(process.env, js.electronAsNode), ...spawnOptions() })
   j.child = child
   // Live recording: show the size and time from the files on disk.
@@ -265,67 +281,35 @@ function runJob(j: Job) {
     if (bytes > 0 && !liveStart) liveStart = Date.now()
     jobPatch(j, { bytes, elapsed: liveStart ? (Date.now() - liveStart) / 1000 : 0 })
   }, 1000)
-  let out = '', errBuf = '', errAll = '', cur = 0, maxPct = 0, filePath = ''
-  const overall = (pct: number) => {
-    if (!pl) return pct
-    const total = pl.indexes.length
-    return Math.min(100, ((j.done.size + j.failed.size + (pct / 100)) / total) * 100)
-  }
+  let out = '', errAll = '', maxPct = 0, filePath = ''
   const onOut = (line: string) => {
     const p = parseLine(line)
     if (!p) return
-    if (p.kind === 'item') {
-      cur = runIdx[p.pos - 1] ?? 0; maxPct = 0
-      if (cur) itemPatch(j, cur, { status: 'running', percent: 0 })
-    } else if (p.kind === 'meta') {
-      // yt-dlp is quiet (because of --print), so the playlist position comes from the meta line.
-      if (pl && p.index && pl.indexes.includes(p.index) && p.index !== cur) {
-        cur = p.index; maxPct = 0
-        itemPatch(j, cur, { status: 'running', percent: 0, ...(p.title ? { title: p.title } : {}) })
-      }
+    if (p.kind === 'meta') {
       j.filename = p.filename
-      if (!pl) { j.title = p.title || j.title; j.thumbnail = p.thumbnail || j.thumbnail; j.site = p.site || j.site; j.domain = p.domain || j.domain; jobPatch(j, { title: p.title, thumbnail: p.thumbnail, site: p.site, domain: p.domain }) }
-      else if (p.domain) { j.site = p.site || j.site; j.domain = p.domain; jobPatch(j, { domain: p.domain, site: p.site }) }
+      j.title = p.title || j.title; j.thumbnail = p.thumbnail || j.thumbnail; j.site = p.site || j.site; j.domain = p.domain || j.domain
+      jobPatch(j, { title: p.title, thumbnail: p.thumbnail, site: p.site, domain: p.domain })
     } else if (p.kind === 'progress') {
       maxPct = Math.max(maxPct, p.percent)
-      if (pl && cur) itemPatch(j, cur, { percent: maxPct })
-      jobPatch(j, { percent: overall(maxPct), speed: p.speed, eta: p.eta })
+      jobPatch(j, { percent: maxPct, speed: p.speed, eta: p.eta })
     } else if (p.kind === 'file') {
       filePath = p.path
-      j.path = pl ? dirname(filePath) : filePath
+      j.path = filePath
       j.size += sizeOf(filePath)
-      if (pl && cur) { j.done.add(cur); itemPatch(j, cur, { status: 'done', percent: 100 }); jobPatch(j, { percent: overall(0), path: filePath }) }
     }
-  }
-  const onErr = (line: string) => {
-    if (!line.startsWith('ERROR:') || !pl) return
-    const id = errorLineId(line)
-    const k = id ? pl.ids.indexOf(id) : -1
-    const idx = k >= 0 ? pl.indexes[k] : cur
-    if (!idx || j.done.has(idx)) return
-    const msg = friendlyError(line, st.browser)
-    j.failed.set(idx, msg)
-    itemPatch(j, idx, { status: 'error', message: msg })
-    jobPatch(j, { percent: overall(0) })
   }
   child.stdout.on('data', (d: Buffer) => {
     out += d.toString(); const lines = out.split('\n'); out = lines.pop() ?? ''
     lines.forEach(onOut)
   })
-  child.stderr.on('data', (d: Buffer) => {
-    const s = d.toString(); errAll = (errAll + s).slice(-4000)
-    errBuf += s; const lines = errBuf.split('\n'); errBuf = lines.pop() ?? ''
-    lines.forEach(onErr)
-  })
+  child.stderr.on('data', (d: Buffer) => { errAll = (errAll + d.toString()).slice(-4000) })
   child.on('error', () => { if (ticker) clearInterval(ticker); j.child = undefined; endJob(j, 'error', { message: 'The download tool could not start.' }); pump() })
   child.on('close', (code) => {
     if (ticker) clearInterval(ticker)
     j.child = undefined
-    if (errBuf) onErr(errBuf)
     if (j.stopping === 'remove') { jobs.delete(j.id); cleanPartials(j.folder, j.filename); pump(); return }
     if (j.stopping === 'cancel') {
       cleanPartials(j.folder, j.filename)
-      if (pl) for (const i of runIdx) if (!j.done.has(i)) itemPatch(j, i, { status: 'pending', percent: 0, message: '' })
       endJob(j, 'cancelled', { speed: '', eta: '' })
     } else if (j.stopping === 'pause') {
       j.resumed = true
@@ -345,8 +329,6 @@ function runJob(j: Job) {
         return
       }
       else { cleanPartials(j.folder, j.filename); endJob(j, 'error', { message: 'The recording was empty, so nothing was saved.', speed: '', eta: '' }) }
-    } else if (pl) {
-      finishPlaylist(j, code ?? 1, errAll, st.browser)
     } else if (code === 0 || (filePath && existsSync(filePath))) {
       // A side step such as subtitles can fail after the video itself was saved. Keep the video.
       endJob(j, 'done', { percent: 100, path: filePath || j.folder, speed: '', eta: '' })
@@ -358,15 +340,119 @@ function runJob(j: Job) {
   })
 }
 
-function finishPlaylist(j: Job, code: number, errAll = '', browser: Settings['browser'] = 'off') {
-  const pl = j.playlist!
-  for (const i of pl.indexes) {
-    if (j.done.has(i) || j.failed.has(i)) continue
-    if (code === 0) { j.done.add(i); itemPatch(j, i, { status: 'done', percent: 100 }) }
-    else { const m = friendlyError(errAll, browser); j.failed.set(i, m); itemPatch(j, i, { status: 'error', message: m }) }
+// ---- batches: one process per video ----
+const pad3 = (n: number) => String(n).padStart(3, '0')
+// Removes the partial files of one video. Before its name is known, looks in the batch folder for its position.
+function cleanItem(j: Job, it: Item) {
+  if (it.filename) { cleanPartials(j.folder, it.filename); return }
+  const dir = join(j.folder, siteFolderName(j.url), safeFolderName(j.batch?.title ?? ''))
+  try {
+    for (const f of readdirSync(dir)) if (f.startsWith(`${pad3(it.index)} - `) && (/\.(part|ytdl)$/.test(f) || /\.f[\w-]+\.\w+(\.part)?$/.test(f))) rmSync(join(dir, f), { force: true })
+  } catch { /* no folder yet */ }
+}
+
+// Works out the card state from its videos. Ends the card (and writes the history) when nothing is left to do.
+function refreshGroup(j: Job) {
+  const next = groupState(j.items.map((i) => i.state))
+  if (!next) { jobs.delete(j.id); return }
+  if (next === j.state) return
+  if (next === 'done') endJob(j, 'done', { speed: '', eta: '', message: '' })
+  else if (next === 'error' || next === 'cancelled') {
+    const bad = j.items.find((i) => i.state === 'error')
+    if (next === 'error') endJob(j, 'error', { message: bad?.message ?? '', fix: bad?.fix ?? '', speed: '', eta: '' })
+    else endJob(j, 'cancelled', { speed: '', eta: '' })
+  } else setState(j, next, { message: '', fix: '' })
+}
+
+function runItem(j: Job, it: Item) {
+  const ytdlp = ytdlpPath(), ffmpeg = findTool('ffmpeg')
+  if (!ytdlp || !ffmpeg) { const m = missingToolsMessage(); it.message = m; setItem(j, it, 'error', { message: m }); refreshGroup(j); return }
+  const st = loadSettings()
+  const js = jsInfo()
+  const args = buildArgs({
+    url: it.url || j.url, options: j.options, folder: j.folder, ffmpeg, nodePath: js.path,
+    jsRuntimeSupported: jsRuntimeSupported(ytdlp), resume: it.resumed,
+    batch: { title: j.batch?.title ?? 'Playlist', index: it.index, siteUrl: j.url, viaPlaylist: !it.url },
+    browser: st.browser, speedLimit: st.speedLimit
+  })
+  ;(globalThis as any).__vdLastArgs = args // for tests
+  it.stopping = null; it.message = ''; it.fix = ''
+  setItem(j, it, 'running', { message: '', speed: '', eta: '' })
+  refreshGroup(j)
+  const child = spawn(ytdlp, args, { stdio: ['ignore', 'pipe', 'pipe'], env: runtimeEnv(process.env, js.electronAsNode), ...spawnOptions() })
+  it.child = child
+  let out = '', errAll = '', maxPct = 0, filePath = ''
+  const onOut = (line: string) => {
+    const p = parseLine(line)
+    if (!p) return
+    if (p.kind === 'meta') {
+      it.filename = p.filename
+      if (p.thumbnail) itemPatch(j, it.index, { thumbnail: p.thumbnail })
+      if (p.domain) { j.site = p.site || j.site; j.domain = p.domain; jobPatch(j, { domain: p.domain, site: p.site }) }
+    } else if (p.kind === 'progress') {
+      maxPct = Math.max(maxPct, p.percent)
+      itemPatch(j, it.index, { percent: maxPct, speed: p.speed, eta: p.eta })
+    } else if (p.kind === 'file') {
+      filePath = p.path; it.path = p.path
+      it.size = sizeOf(p.path); j.size += it.size
+      j.path = dirname(p.path)
+      jobPatch(j, { path: p.path })
+    }
   }
-  if (j.done.size > 0) endJob(j, 'done', { percent: 100, speed: '', eta: '', message: '' })
-  else endJob(j, 'error', { message: [...j.failed.values()][0] ?? friendlyError(errAll, browser), fix: errorFix(errAll, browser), speed: '', eta: '' })
+  child.stdout.on('data', (d: Buffer) => {
+    out += d.toString(); const lines = out.split('\n'); out = lines.pop() ?? ''
+    lines.forEach(onOut)
+  })
+  child.stderr.on('data', (d: Buffer) => { errAll = (errAll + d.toString()).slice(-4000) })
+  child.on('error', () => {
+    it.child = undefined
+    it.message = 'The download tool could not start.'
+    setItem(j, it, 'error', { message: it.message, speed: '', eta: '' }); refreshGroup(j); pump()
+  })
+  child.on('close', (code) => {
+    it.child = undefined
+    const stop = it.stopping
+    it.stopping = null
+    if (stop === 'remove') { cleanItem(j, it); j.items = j.items.filter((x) => x !== it) }
+    else if (stop === 'cancel') { cleanItem(j, it); setItem(j, it, 'cancelled', { percent: 0, speed: '', eta: '', message: '' }) }
+    else if (stop === 'pause') { it.resumed = true; setItem(j, it, 'paused', { speed: '', eta: '' }) }
+    else if (code === 0 || (filePath && existsSync(filePath))) {
+      // A side step such as subtitles can fail after the video itself was saved. Keep the video.
+      it.path = filePath || it.path
+      setItem(j, it, 'done', { percent: 100, speed: '', eta: '', path: it.path })
+    } else {
+      cleanItem(j, it)
+      it.message = friendlyError(errAll, st.browser); it.fix = errorFix(errAll, st.browser)
+      setItem(j, it, 'error', { message: it.message, speed: '', eta: '' })
+    }
+    refreshGroup(j)
+    pump()
+  })
+}
+
+// One command for one video. `refresh: false` lets a group command change many videos and refresh the card once.
+function applyItem(j: Job, it: Item, cmd: ItemCmd, refresh = true) {
+  if (it.stopping === 'remove' || !itemNext(it.state, cmd)) return
+  const live = it.state === 'running' && !!it.child
+  if (cmd === 'pause') { if (live) { it.stopping = 'pause'; killTree(it.child) } else setItem(j, it, 'paused') }
+  else if (cmd === 'resume') setItem(j, it, 'waiting')
+  else if (cmd === 'retry') { it.resumed = false; it.message = ''; setItem(j, it, 'waiting', { percent: 0, message: '', speed: '', eta: '' }) }
+  else if (cmd === 'cancel') {
+    if (live) { it.stopping = 'cancel'; killTree(it.child) }
+    else { cleanItem(j, it); setItem(j, it, 'cancelled', { percent: 0, speed: '', eta: '' }) }
+  } else if (cmd === 'remove') {
+    if (live) { it.stopping = 'remove'; killTree(it.child) }
+    else { if (it.state !== 'done') cleanItem(j, it); j.items = j.items.filter((x) => x !== it) }
+  }
+  if (refresh) refreshGroup(j)
+}
+
+function controlItem(id: string, index: number, cmd: ItemCmd) {
+  const j = jobs.get(id)
+  const it = j?.items.find((x) => x.index === index)
+  if (!j || !it) return
+  applyItem(j, it, cmd)
+  pump()
 }
 
 function enqueue(p: EnqueueRequest): { ok: true } | { ok: false; error: string } {
@@ -375,19 +461,27 @@ function enqueue(p: EnqueueRequest): { ok: true } | { ok: false; error: string }
   const options = normalizeOptions(p.options)
   const cut = validateCut(options.from, options.to)
   if (!cut.ok) return { ok: false, error: cut.error }
-  let playlist: Job['playlist'] = null
+  let batch: Job['batch'] = null
+  let items: Item[] = []
   if (p.playlist) {
     const idx = Array.isArray(p.playlist.indexes) ? p.playlist.indexes.filter((n) => Number.isInteger(n) && n > 0 && n < 100000).slice(0, 1000) : []
     if (!idx.length) return { ok: false, error: 'Pick at least one video.' }
     const ids = Array.isArray(p.playlist.ids) ? p.playlist.ids.map(String) : []
-    playlist = { title: String(p.playlist.title ?? 'Playlist'), indexes: idx, ids: idx.map((_, k) => ids[k] ?? '') }
+    const urls = Array.isArray(p.playlist.urls) ? p.playlist.urls.map(String) : []
+    batch = { title: String(p.playlist.title ?? 'Playlist') }
+    const seen = new Set<number>()
+    idx.forEach((n, k) => {
+      if (seen.has(n)) return
+      seen.add(n)
+      items.push({ index: n, id: ids[k] ?? '', url: isHttpUrl(urls[k] ?? '') ? urls[k].trim() : '', state: 'waiting', stopping: null, filename: '', resumed: false, path: '', size: 0, message: '', fix: '' })
+    })
   }
   const m = (p.meta && typeof p.meta === 'object' ? p.meta : {}) as Record<string, unknown>
   const t = (v: unknown) => (typeof v === 'string' ? v.slice(0, 500) : '')
   const j: Job = {
-    id: p.id, url: p.url.trim(), options, folder: loadSettings().folder, playlist, state: 'waiting', stopping: null, filename: '', done: new Set(), failed: new Map(), resumed: false,
+    id: p.id, url: p.url.trim(), options, folder: loadSettings().folder, batch, items, state: 'waiting', stopping: null, filename: '', resumed: false,
     live: p.live === true, wait: p.wait === true,
-    title: playlist ? playlist.title : t(m.title), thumbnail: t(m.thumbnail), site: t(m.site), domain: t(m.domain), path: '', size: 0
+    title: batch ? batch.title : t(m.title), thumbnail: t(m.thumbnail), site: t(m.site), domain: t(m.domain), path: '', size: 0, historyId: ''
   }
   jobs.set(j.id, j)
   jobPatch(j, { state: 'waiting' })
@@ -395,11 +489,17 @@ function enqueue(p: EnqueueRequest): { ok: true } | { ok: false; error: string }
   return { ok: true }
 }
 
+function controlGroup(j: Job, action: ItemCmd) {
+  for (const it of [...j.items]) applyItem(j, it, action, false)
+  refreshGroup(j)
+}
+
 function control(id: string, action: 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' | 'stop') {
   const pr = probes.get(id)
   if (pr) { killTree(pr); return }
   const j = jobs.get(id)
   if (!j) return
+  if (j.batch) { if (action !== 'stop') { controlGroup(j, action); pump() } return }
   const live = j.state === 'running' && j.child
   if (action === 'pause') {
     if (live) { j.stopping = 'pause'; killTree(j.child) }
@@ -470,6 +570,9 @@ app.whenReady().then(() => {
   ipcMain.handle('control', (_e, id: unknown, action: unknown) => {
     if (typeof id === 'string' && ['pause', 'resume', 'retry', 'cancel', 'remove', 'stop'].includes(action as string)) control(id, action as any)
   })
+  ipcMain.handle('controlItem', (_e, id: unknown, index: unknown, action: unknown) => {
+    if (typeof id === 'string' && Number.isInteger(index) && ['pause', 'resume', 'retry', 'cancel', 'remove'].includes(action as string)) controlItem(id, index as number, action as ItemCmd)
+  })
   ipcMain.handle('revealInFinder', (_e, p: string) => {
     if (typeof p === 'string' && existsSync(p)) shell.showItemInFolder(p)
   })
@@ -488,7 +591,7 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
 })
 app.on('before-quit', () => {
-  for (const j of jobs.values()) { j.stopping = 'cancel'; killTree(j.child) }
+  for (const j of jobs.values()) { j.stopping = 'cancel'; killTree(j.child); for (const it of j.items) { it.stopping = 'cancel'; killTree(it.child) } }
   for (const c of probes.values()) killTree(c)
 })
 app.on('window-all-closed', () => app.quit())

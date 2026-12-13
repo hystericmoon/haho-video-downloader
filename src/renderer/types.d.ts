@@ -1,4 +1,4 @@
-import type { EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
+import type { ItemAction, EnqueueRequest, FileOptions, HistoryView, ProbeResult, ProgressEvent, Settings, SettingsPatch, ToolInfo } from '../main/types'
 export type * from '../main/types'
 export type ControlAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove' | 'stop'
 declare global {
@@ -12,6 +12,7 @@ declare global {
       probe(id: string, url: string): Promise<ProbeResult>
       enqueue(req: EnqueueRequest): Promise<{ ok: true } | { ok: false; error: string }>
       control(id: string, action: ControlAction): Promise<void>
+      controlItem(id: string, index: number, action: ItemAction): Promise<void>
       revealInFinder(p: string): Promise<void>
       readClipboard(): Promise<string>
       copyText(t: string): Promise<void>

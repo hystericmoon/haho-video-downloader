@@ -375,6 +375,136 @@ test('8. playlist: pick 2 items, numbered files in a subfolder', { timeout: 3000
   assert.match(await card.locator('.badge').innerText(), /youtube/i)
 })
 
+// A yt-dlp stand-in for the batch test: probes go to the real yt-dlp (real list, real thumbnails), downloads are slow fake ones
+// that write a .part file while they run, so the buttons can be tried without racing a fast real download.
+function makeSlowDownloader(dir) {
+  const f = join(dir, 'slow-yt-dlp')
+  writeFileSync(f, `#!/bin/bash
+for a in "$@"; do case "$a" in -J|--version|--help) exec /opt/homebrew/bin/yt-dlp "$@";; esac; done
+echo "$@" >> "$VD_FAKE_LOG"
+out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+final="\${out//%(title)s/Clip}"; final="\${final//%(ext)s/mp4}"; final="\${final//%%/%}"
+mkdir -p "$(dirname "$final")"
+echo "VDMETA {\\"title\\":\\"Clip\\",\\"thumbnail\\":\\"\\",\\"filename\\":\\"$final\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"playlist_index\\":null}"
+echo partial > "$final.part"
+trap 'exit 143' TERM INT
+n=\${VD_FAKE_STEPS:-28}
+for ((i=1;i<=n;i++)); do sleep 0.25; echo "VDPROG|$((i*100/n)).0%|1.00MiB/s|00:0$(( (n-i)/4 ))"; done
+mv "$final.part" "$final"
+echo "VDFILE $final"
+`)
+  chmodSync(f, 0o755)
+  return f
+}
+
+test('8b. batch: each video is its own download with its own buttons', { timeout: 420000 }, async () => {
+  cleanFolder()
+  const dir = mkdtempSync(join(tmpdir(), 'vd-slow-'))
+  const log = join(dir, 'args.log')
+  const x = await launchExtra({ settings: { maxParallel: 1 }, env: { VD_YTDLP: makeSlowDownloader(dir), VD_FAKE_LOG: log } })
+  const P = x.p
+  await P.fill('input[aria-label="Video link"]', PLAYLIST)
+  await P.click('button.go')
+  await P.locator('.sheet').waitFor({ timeout: 120000 })
+  await P.click('.sheet button:has-text("Select none")')
+  for (const i of [0, 1, 2]) await P.locator('.sheet-list .prow').nth(i).locator('.cb').check()
+  await P.click('.sheet-go')
+  await P.locator('.sheet').waitFor({ state: 'detached' })
+  const card = P.locator('.card.group').first()
+  await card.waitFor()
+  const idxs = (await card.locator('.sub-n').allInnerTexts()).map(Number).sort((a, b) => a - b)
+  assert.equal(idxs.length, 3)
+  const [i1, i2, i3] = idxs
+  const row = (n) => card.locator('.sub', { has: P.locator(`.sub-n:text-is("${n}")`) })
+  const order = () => card.locator('.sub').evaluateAll((els) => els.map((e) => e.className.replace('sub ', '').split(' ')[0]))
+  const orderNums = () => card.locator('.sub-n').allInnerTexts().then((l) => l.map(Number))
+  const sumText = () => card.locator('.sum').innerText()
+  const settle = () => P.waitForTimeout(800)
+  const partials = () => walk(SAVE).filter((f) => /\.part$/.test(f))
+
+  // 1. The first video runs, the others wait (limit 1). Rows: running first, then waiting, in list order.
+  await P.waitForSelector('.card.group .sub.running', { timeout: 60000 })
+  await settle()
+  assert.deepEqual(await order(), ['running', 'waiting', 'waiting'])
+  assert.deepEqual(await orderNums(), [i1, i2, i3])
+  assert.equal(await sumText(), '0 of 3 done · 1 downloading · 2 waiting')
+  assert.ok(await card.locator('.sub-thumb img').count() >= 1, 'list thumbnails are shown')
+  assert.equal(await card.locator('.sub.running .bar').count(), 1)
+  assert.match(await card.locator('.sub.running .sub-meta').innerText(), /MiB\/s/)
+  // 2. Pause the running one. The next one takes its place and the paused one keeps its partial file.
+  await row(i1).hover()
+  await row(i1).locator('button[aria-label="Pause video"]').click()
+  await row(i1).locator('button[aria-label="Resume video"]').waitFor({ timeout: 20000 })
+  await settle()
+  assert.deepEqual(await order(), ['running', 'paused', 'waiting'])
+  assert.deepEqual(await orderNums(), [i2, i1, i3], 'running, paused, waiting')
+  assert.equal(await sumText(), '0 of 3 done · 1 downloading · 1 paused · 1 waiting')
+  assert.equal(await row(i1).locator('.sub-actions').evaluate((e) => getComputedStyle(e).opacity), '1', 'buttons always visible on a paused row')
+  assert.match(await row(i1).locator('.sub-meta').innerText(), /Paused/)
+  assert.ok(partials().some((f) => f.includes(`${String(i1).padStart(3, '0')} - `)), `paused video keeps its partial file: ${partials()}`)
+  assert.equal(await row(i3).locator('.sub-actions').evaluate((e) => getComputedStyle(e).opacity), '0', 'buttons hidden until hover on a waiting row')
+  await assertLayout('batch with a paused video', P)
+  await shot1('batch-paused.png'); await shot2('batch-paused.png', P)
+  // 3. Resume it: it waits its turn (list order, before the third).
+  await row(i1).locator('button[aria-label="Resume video"]').click()
+  await settle()
+  assert.deepEqual(await order(), ['running', 'waiting', 'waiting'])
+  assert.equal(await sumText(), '0 of 3 done · 1 downloading · 2 waiting')
+  // 4. Cancel the third, retry it, cancel it again and use the group button.
+  await row(i3).hover()
+  await row(i3).locator('button[aria-label="Cancel video"]').click()
+  await row(i3).locator('button[aria-label="Retry video"]').waitFor()
+  await settle()
+  assert.deepEqual(await order(), ['running', 'waiting', 'cancelled'])
+  assert.equal(await sumText(), '0 of 3 done · 1 downloading · 1 waiting · 1 cancelled')
+  assert.equal(await card.locator('button:has-text("Retry failed")').count(), 1)
+  await shot1('batch-cancelled.png'); await shot2('batch-cancelled.png', P)
+  await row(i3).locator('button[aria-label="Retry video"]').click()
+  await settle()
+  assert.equal(await card.locator('button:has-text("Retry failed")').count(), 0, 'no retry button when nothing failed')
+  await row(i3).locator('button[aria-label="Cancel video"]').click()
+  await card.locator('button:has-text("Retry failed")').click()
+  await settle()
+  assert.equal(await row(i3).evaluate((e) => e.classList.contains('waiting')), true)
+  // 5. Cancel the running one: its partial file goes, the next one starts.
+  const runN = Number((await card.locator('.sub.running .sub-n').innerText()))
+  await row(runN).hover()
+  await row(runN).locator('button[aria-label="Cancel video"]').click()
+  await row(runN).locator('button[aria-label="Retry video"]').waitFor({ timeout: 20000 })
+  await settle()
+  assert.ok(await card.locator('.sub.running').count() === 1, 'the next video started')
+  assert.equal(await row(runN).evaluate((e) => e.classList.contains('cancelled')), true)
+  assert.ok(!partials().some((f) => f.includes(`${String(runN).padStart(3, '0')} - `)), `no partial left for the cancelled video: ${partials()}`)
+  // 6. Remove the cancelled one from the batch.
+  await row(runN).hover()
+  await row(runN).locator('button[aria-label="Remove video"]').click()
+  await P.waitForFunction(() => document.querySelectorAll('.card.group .sub').length === 2, null, { timeout: 10000 })
+  assert.match(await sumText(), /^0 of 2 done/)
+  // 7. The rest finishes. Done rows end at the bottom, the summary and the files agree.
+  await P.waitForFunction(() => /2 of 2 done/.test(document.querySelector('.card.group')?.textContent || ''), null, { timeout: 120000 })
+  await waitCard(card, 120000)
+  await settle()
+  assert.equal(await sumText(), '2 of 2 done')
+  assert.deepEqual(await order(), ['done', 'done'])
+  await shot1('batch-done.png'); await shot2('batch-done.png', P)
+  const left = [i1, i2, i3].filter((n) => n !== runN)
+  const folder = join(SAVE, 'YouTube', readdirSync(join(SAVE, 'YouTube'))[0])
+  const got = readdirSync(folder).sort()
+  console.log('  batch files:', got.join(' | '))
+  assert.deepEqual(got, left.map((n) => `${String(n).padStart(3, '0')} - Clip.mp4`), 'one numbered file per finished video, nothing else')
+  const h = (await P.evaluate(() => window.api.historyList()))[0]
+  assert.equal(h.count, 2); assert.equal(h.status, 'done'); assert.equal(h.path, folder)
+  // Each video was its own process with its own link and its own number.
+  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean)
+  assert.ok(calls.every((c) => c.includes('--no-playlist') && !c.includes('--playlist-items') && /watch\?v=/.test(c)), calls.join('\n'))
+  assert.ok(calls.some((c) => c.includes(`/${String(left[0]).padStart(3, '0')} - %(title)s.%(ext)s`)))
+  // 8. Remove the card.
+  await card.locator('button[aria-label="Remove from list"]').click()
+  await P.waitForFunction(() => document.querySelectorAll('.card').length === 0)
+  await x.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
 test('9. audio as M4A', { timeout: 180000 }, async () => {
   cleanFolder()
   await configure({ quality: 'Audio', af: 'M4A' })

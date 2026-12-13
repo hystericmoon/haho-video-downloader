@@ -1,7 +1,7 @@
 import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
 import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
 import { buildProbeArgs, parseProbe, formatDuration } from '../src/main/playlist.ts'
-import { pickToStart, clampParallel } from '../src/main/queue.ts'
+import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText } from '../src/main/queue.ts'
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
 import { findLink, parseWebloc, parseUrlFile, linkFromDrop, shouldOfferLink, domainOf } from '../src/main/link.ts'
 import { parseSums, sha256, verifyChecksum, pickAssets, toolCandidates, selectTool, sameVersion, shouldAutoCheck, canInstallNow, DAY } from '../src/main/updater.ts'
@@ -167,25 +167,32 @@ test('siteFolderName', () => {
 })
 
 test('output paths use the site folder', () => {
-  const o = (url, p) => val(args({}, { url, ...(p ? { playlist: p } : {}) }), '-o')
+  const o = (url, p) => val(args({}, { url, ...(p ? { batch: p } : {}) }), '-o')
   assert.equal(o('https://youtu.be/abc'), '/tmp/o/YouTube/%(title)s.%(ext)s')
   assert.equal(o('https://m.youtube.com/watch?v=x'), '/tmp/o/YouTube/%(title)s.%(ext)s')
   assert.equal(o('https://fb.watch/abc/'), '/tmp/o/Facebook/%(title)s.%(ext)s')
   assert.equal(o('https://www.instagram.com/reels/abc/'), '/tmp/o/Instagram/%(title)s.%(ext)s')
   assert.equal(o('https://www.ted.com/talks/x'), '/tmp/o/Ted/%(title)s.%(ext)s')
   assert.equal(o('not a url'), '/tmp/o/Other/%(title)s.%(ext)s')
-  assert.equal(o('https://www.ted.com/playlists/1', { title: 'Best of', indexes: [1] }), '/tmp/o/Ted/Best of/%(playlist_index)03d - %(title)s.%(ext)s')
+  assert.equal(o('https://www.ted.com/playlists/1', { title: 'Best of', index: 1, siteUrl: 'https://www.ted.com/playlists/1' }), '/tmp/o/Ted/Best of/001 - %(title)s.%(ext)s')
   assert.equal(val(buildArgs({ ...base, folder: '/tmp/o///', options: opts() }), '-o'), '/tmp/o/YouTube/%(title)s.%(ext)s')
 })
 
-test('playlist args', () => {
-  const a = args({}, { playlist: { title: 'My: Mix/Vol 2', indexes: [5, 2, 2, 9] } })
-  assert.ok(!has(a, '--no-playlist')); assert.ok(has(a, '--yes-playlist')); assert.ok(has(a, '--ignore-errors'))
-  assert.equal(val(a, '--playlist-items'), '2,5,9')
-  assert.equal(val(a, '-o'), '/tmp/o/YouTube/My Mix Vol 2/%(playlist_index)03d - %(title)s.%(ext)s')
-  assert.equal(val(args({}, { playlist: { title: '100% Hits', indexes: [1] } }), '-o'), '/tmp/o/YouTube/100%% Hits/%(playlist_index)03d - %(title)s.%(ext)s')
-  const all = args({ quality: 'audio', audioFormat: 'm4a', extras: true, from: '0:01', to: '0:09' }, { playlist: { title: 'P', indexes: [1, 2] } })
-  assert.ok(has(all, '--ignore-errors') && has(all, '-x') && has(all, '--download-sections'))
+test('batch args: one video per process', () => {
+  const site = 'https://www.youtube.com/playlist?list=1'
+  const a = args({}, { batch: { title: 'My: Mix/Vol 2', index: 5, siteUrl: site } })
+  assert.ok(has(a, '--no-playlist')); assert.ok(!has(a, '--yes-playlist')); assert.ok(!has(a, '--playlist-items')); assert.ok(!has(a, '--ignore-errors'))
+  assert.equal(val(a, '-o'), '/tmp/o/YouTube/My Mix Vol 2/005 - %(title)s.%(ext)s', 'position is written into the name')
+  assert.equal(a.at(-1), base.url); assert.equal(a.at(-2), '--')
+  assert.equal(val(args({}, { batch: { title: '100% Hits', index: 120, siteUrl: site } }), '-o'), '/tmp/o/YouTube/100%% Hits/120 - %(title)s.%(ext)s')
+  assert.equal(val(args({}, { batch: { title: 'P', index: 1234, siteUrl: site } }), '-o'), '/tmp/o/YouTube/P/1234 - %(title)s.%(ext)s')
+  // without a link for the video: take this position from the list
+  const v = args({}, { url: site, batch: { title: 'P', index: 7, siteUrl: site, viaPlaylist: true } })
+  assert.ok(has(v, '--yes-playlist') && !has(v, '--no-playlist')); assert.equal(val(v, '--playlist-items'), '7'); assert.equal(v.at(-1), site)
+  // the site folder follows the list link, not the video link
+  assert.equal(val(args({}, { url: 'https://cdn.other.com/v/1', batch: { title: 'P', index: 2, siteUrl: 'https://www.ted.com/playlists/1' } }), '-o'), '/tmp/o/Ted/P/002 - %(title)s.%(ext)s')
+  const all = args({ quality: 'audio', audioFormat: 'm4a', extras: true, from: '0:01', to: '0:09' }, { batch: { title: 'P', index: 1, siteUrl: site } })
+  assert.ok(has(all, '-x') && has(all, '--download-sections'))
   assert.ok(has(args({}, { resume: true }), '--continue') && !has(args(), '--continue'))
   assert.ok(args({}, { nodePath: '/n/node', jsRuntimeSupported: true }).join(' ').includes('--js-runtimes node:/n/node'))
   assert.ok(!args({}, { nodePath: '/n/node', jsRuntimeSupported: false }).includes('--js-runtimes'))
@@ -218,6 +225,10 @@ test('probe args and parsing', () => {
   assert.deepEqual(p.items.map((i) => i.index), [1, 3]); assert.equal(p.items[0].thumbnail, 'https://a2'); assert.equal(p.items[1].title, 'c')
   const ch = parseProbe({ _type: 'playlist', title: 'Chan', entries: [{ _type: 'playlist', title: 'Videos', entries: [{ id: '1', title: 'One' }, { id: '2', title: 'Two' }] }] }, 'https://www.youtube.com/@x')
   assert.equal(ch.items.length, 2); assert.equal(ch.domain, 'youtube.com')
+  assert.equal(p.items[0].url, 'https://www.youtube.com/watch?v=a', 'YouTube link built from the id')
+  assert.equal(ch.items[1].url, 'https://www.youtube.com/watch?v=2')
+  const o = parseProbe({ _type: 'playlist', title: 'L', webpage_url_domain: 'ted.com', entries: [{ id: '1', url: 'https://www.ted.com/talks/a' }, { id: '2', url: 'relative/b' }, { id: '3', webpage_url: 'https://www.ted.com/talks/c' }] }, 'https://www.ted.com/playlists/1')
+  assert.deepEqual(o.items.map((i) => i.url), ['https://www.ted.com/talks/a', '', 'https://www.ted.com/talks/c'], 'own link when there is one, empty when it cannot be known')
   assert.equal(formatDuration(61), '1:01'); assert.equal(formatDuration(3725), '1:02:05'); assert.equal(formatDuration(null), '')
 })
 
@@ -227,6 +238,65 @@ test('queue', () => {
   assert.deepEqual(pickToStart(['done', 'running', 'waiting', 'paused', 'waiting'], 2), [2])
   assert.deepEqual(pickToStart([], 3), [])
   assert.equal(clampParallel(undefined), 3); assert.equal(clampParallel(0), 1); assert.equal(clampParallel(99), 10); assert.equal(clampParallel(4.4), 4)
+})
+
+test('batch item commands', () => {
+  const all = ['waiting', 'running', 'paused', 'done', 'error', 'cancelled']
+  const r = (cmd) => all.map((st) => itemNext(st, cmd))
+  assert.deepEqual(r('pause'), ['paused', 'paused', null, null, null, null])
+  assert.deepEqual(r('resume'), [null, null, 'waiting', null, null, null])
+  assert.deepEqual(r('retry'), [null, null, null, null, 'waiting', 'waiting'])
+  assert.deepEqual(r('cancel'), ['cancelled', 'cancelled', 'cancelled', null, null, null])
+  assert.deepEqual(r('remove'), all.map(() => 'removed'))
+})
+
+test('batch state from its items', () => {
+  assert.equal(groupState([]), null)
+  assert.equal(groupState(['done', 'running', 'waiting']), 'running')
+  assert.equal(groupState(['done', 'waiting', 'paused']), 'waiting')
+  assert.equal(groupState(['done', 'paused', 'error']), 'paused')
+  assert.equal(groupState(['done', 'error', 'cancelled']), 'done')
+  assert.equal(groupState(['error', 'cancelled']), 'error')
+  assert.equal(groupState(['cancelled', 'cancelled']), 'cancelled')
+  assert.equal(groupState(['error']), 'error')
+})
+
+test('items count against the global limit, in list order', () => {
+  // Flat list of every process: a single video, then a batch of 4, then another single.
+  const st = ['running', 'waiting', 'waiting', 'waiting', 'waiting', 'waiting']
+  assert.deepEqual(pickToStart(st, 3), [1, 2])
+  assert.deepEqual(pickToStart(['running', 'running', 'running', 'waiting', 'waiting'], 3), [])
+  assert.deepEqual(pickToStart(['paused', 'waiting', 'done', 'waiting', 'error', 'waiting'], 2), [1, 3])
+  assert.deepEqual(pickToStart(['waiting', 'waiting', 'waiting'], 1), [0], 'limit 1 starts the first item')
+})
+
+test('batch rows are sorted: running, paused, waiting, failed or cancelled, done', () => {
+  const rows = ['done', 'waiting', 'error', 'running', 'paused', 'cancelled', 'waiting', 'running'].map((status, i) => ({ index: i + 1, status }))
+  assert.deepEqual(sortRows(rows).map((r) => `${r.index}${r.status[0]}`), ['4r', '8r', '5p', '2w', '7w', '3e', '6c', '1d'])
+  assert.equal(rows[0].index, 1, 'input is not changed')
+})
+
+test('speed and time parsing', () => {
+  assert.equal(parseSpeed('1.00MiB/s'), 1048576); assert.equal(parseSpeed('512.00KiB/s'), 524288); assert.equal(parseSpeed('2MB/s'), 2e6)
+  assert.equal(parseSpeed(''), 0); assert.equal(parseSpeed('Unknown B/s'), 0)
+  assert.equal(formatSpeed(2.5 * 1048576), '2.50MiB/s'); assert.equal(formatSpeed(300 * 1024), '300KiB/s'); assert.equal(formatSpeed(0), '')
+  assert.equal(parseEta('00:12'), 12); assert.equal(parseEta('01:02:03'), 3723); assert.equal(parseEta(''), null); assert.equal(parseEta('Unknown'), null)
+})
+
+test('batch summary', () => {
+  const it = (status, percent = 0, speed = '', eta = '') => ({ status, percent, speed, eta })
+  const s = summarize([it('done', 100), it('running', 50, '1.00MiB/s', '00:10'), it('running', 25, '1.00MiB/s', '00:30'), it('error'), it('cancelled'), it('waiting')])
+  assert.deepEqual([s.total, s.done, s.running, s.waiting, s.failed, s.cancelled, s.paused], [6, 1, 2, 1, 1, 1, 0])
+  assert.equal(s.percent, (100 + 50 + 25 + 0) / 4, 'failed and cancelled videos are left out')
+  assert.equal(s.speed, 2 * 1048576); assert.equal(s.etaSec, null, 'no time left while a video waits')
+  assert.equal(summaryText(s), '1 of 6 done · 2 downloading · 1 waiting · 1 failed · 1 cancelled')
+  const t = summarize([it('done', 100), it('running', 50, '1.00MiB/s', '00:10'), it('running', 25, '', '01:00'), it('paused', 10)])
+  assert.equal(t.etaSec, 60); assert.equal(summaryText(t), '1 of 4 done · 2 downloading · 1 paused')
+  assert.equal(summaryText(summarize([it('done', 100), it('done', 100)])), '2 of 2 done')
+  assert.equal(summarize([it('done', 100), it('done', 100)]).percent, 100)
+  assert.equal(summarize([it('error'), it('cancelled')]).percent, 0)
+  assert.equal(summaryText(summarize([it('error'), it('cancelled')])), '0 of 2 done · 1 failed · 1 cancelled')
+  assert.equal(summaryText(summarize([])), '0 of 0 done')
 })
 
 // ---------------- part 2 ----------------
