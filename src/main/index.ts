@@ -1,15 +1,16 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { join, basename, dirname, extname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
-import { buildArgs, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, safeFolderName, siteFolderName, validateCut } from './args'
+import { buildArgs, containerOf, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, safeFolderName, siteFolderName, validateCut } from './args'
 import { buildProbeArgs, parseProbe } from './playlist'
 import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, salvagePlan, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
 import { applyOrder, clampParallel, groupState, itemNext, pickToStart, startOrder } from './queue'
 import type { ItemCmd, ItemState } from './queue'
-import { qualityLabel } from './format'
+import { formatElapsed, qualityLabel } from './format'
+import { TV_PROBE_ARGS, tvArgs, tvPlan, tvProgress, tvReady, tvTempName } from './tv'
 import { dockPlan, notifyDecision } from './alerts'
 import { isKnownPath } from './play'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
@@ -21,6 +22,10 @@ import type { AppUpdateInfo, EnqueueRequest, Fix, FileOptions, HistoryEntry, His
 // Keep settings, history and yt-dlp in the same folder after the rename.
 if (process.env['VD_USER_DATA']) app.setPath('userData', process.env['VD_USER_DATA'])
 else app.setPath('userData', join(app.getPath('appData'), 'video-downloader'))
+
+// Tests set VD_QUIET: the window is there but invisible, never takes the focus, and the app has no Dock icon.
+const quiet = !!process.env['VD_QUIET']
+if (quiet && process.platform === 'darwin') app.setActivationPolicy('accessory')
 
 function settingsPath() { return join(app.getPath('userData'), 'settings.json') }
 function loadSettings(): Settings {
@@ -149,6 +154,7 @@ interface Item {
   state: ItemState
   child?: ChildProcess
   stopping: null | 'pause' | 'cancel' | 'remove'
+  converting?: boolean // the download is done, ffmpeg makes it fit for an old TV
   filename: string; resumed: boolean
   path: string; size: number; message: string; fix: Fix; percent: number
 }
@@ -159,6 +165,7 @@ interface Job {
   state: JobState
   child?: ChildProcess
   stopping: null | 'pause' | 'cancel' | 'remove' | 'stop'
+  converting?: boolean
   filename: string
   resumed: boolean
   live: boolean; wait: boolean
@@ -213,7 +220,7 @@ function notifyEnd(j: Job, state: 'done' | 'error' | 'cancelled') {
       liveNotes.delete(n)
       if (!win || win.isDestroyed()) return
       if (win.isMinimized()) win.restore()
-      win.show(); win.focus()
+      if (!quiet) { win.show(); win.focus() }
       win.webContents.send('focusCard', j.id)
     })
     n.on('close', () => liveNotes.delete(n))
@@ -280,7 +287,7 @@ function cleanPartials(folder: string, filename: string) {
 async function salvageRecording(j: Job, ffmpeg: string): Promise<string> {
   if (!j.filename) return ''
   const dir = isAbsolute(j.filename) ? dirname(j.filename) : j.folder
-  const container = (j.options.quality === 'audio' ? j.options.audioFormat : j.options.videoFormat) || extname(j.filename).slice(1)
+  const container = containerOf(j.options) || extname(j.filename).slice(1)
   let names: string[] = []
   try { names = readdirSync(dir) } catch { return '' }
   const sizes: Record<string, number> = {}
@@ -299,6 +306,56 @@ async function salvageRecording(j: Job, ffmpeg: string): Promise<string> {
   }
   if (ok) for (const f of plan.junk) rmSync(join(dir, f), { force: true })
   return ok
+}
+
+// ---- Old TV: check the finished file and convert it when the TV cannot play it ----
+const TV_FAILED = 'The video is saved, but it could not be converted for the TV.'
+type TvPatch = { percent: number; speed: string; eta: string; note: string }
+// `who` is the job or the batch video. Its child is always the running tool, so cancel and quit work as in a download.
+// The original file is replaced only after a full conversion.
+function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, end: (r: 'ok' | 'failed' | 'stopped') => void) {
+  const ffmpeg = findTool('ffmpeg'), ffprobe = findTool('ffprobe')
+  if (!ffmpeg || !ffprobe) { end('failed'); return }
+  who.converting = true
+  const tmp = tvTempName(file)
+  const finish = (r: 'ok' | 'failed' | 'stopped') => {
+    who.child = undefined; who.converting = false
+    if (r !== 'ok') try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    end(r)
+  }
+  const run = (tool: string, args: string[], onOut: (s: string) => void, then: (ok: boolean) => void) => {
+    let over = false
+    const once = (ok: boolean) => { if (over) return; over = true; if (who.stopping) finish('stopped'); else then(ok) }
+    const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'ignore'], ...spawnOptions() })
+    who.child = child
+    child.stdout!.setEncoding('utf8').on('data', onOut)
+    child.on('error', () => once(false))
+    child.on('close', (code) => once(code === 0))
+  }
+  let json = ''
+  run(ffprobe, [...TV_PROBE_ARGS, file], (s) => { json += s }, (ok) => {
+    let plan: ReturnType<typeof tvPlan> = null
+    try { if (ok) plan = tvPlan(JSON.parse(json)) } catch { /* not readable */ }
+    if (!plan) return finish('failed')
+    if (tvReady(plan)) return finish('ok')
+    const total = plan.duration, began = Date.now()
+    const show = (percent: number, eta: string) => patch({ percent, speed: '', eta, note: 'Converting for TV' })
+    show(0, '')
+    let buf = ''
+    run(ffmpeg, tvArgs(plan, file, tmp), (s) => {
+      buf += s; const lines = buf.split('\n'); buf = lines.pop() ?? ''
+      for (const l of lines) {
+        const at = tvProgress(l)
+        if (at === null || !(at > 0) || !(total > 0)) continue
+        const part = Math.min(1, at / total)
+        show(part * 100, formatElapsed((Date.now() - began) / 1000 * (1 - part) / part))
+      }
+    }, (done) => {
+      if (!done || sizeOf(tmp) === 0) return finish('failed')
+      try { renameSync(tmp, file) } catch { return finish('failed') }
+      finish('ok')
+    })
+  })
 }
 
 // Every download process the app may start: single videos and the videos of batches, in list order.
@@ -361,6 +418,19 @@ function runJob(j: Job) {
   })
   child.stderr.on('data', (d: Buffer) => { errAll = (errAll + d.toString()).slice(-4000) })
   child.on('error', () => { if (ticker) clearInterval(ticker); j.child = undefined; endJob(j, 'error', { message: 'The download tool could not start.' }); pump() })
+  // The file is saved. For an old TV it may still need a conversion.
+  const saved = (f: string) => {
+    const ok = () => { j.path = f || j.path; if (f) j.size = sizeOf(f); endJob(j, 'done', { percent: 100, path: f || j.folder, speed: '', eta: '', note: '', ...(j.live ? { bytes: j.size } : {}) }) }
+    if (j.options.quality !== 'tv' || !f) { ok(); return }
+    j.stopping = null; j.path = f
+    makeTvFile(j, f, (p) => jobPatch(j, p), (r) => {
+      if (r === 'stopped' && j.stopping === 'remove') jobs.delete(j.id)
+      else if (r === 'stopped') endJob(j, 'cancelled', { speed: '', eta: '', note: '' })
+      else if (r === 'failed') endJob(j, 'error', { message: TV_FAILED, speed: '', eta: '', note: '' })
+      else ok()
+      pump()
+    })
+  }
   child.on('close', (code) => {
     if (ticker) clearInterval(ticker)
     j.child = undefined
@@ -374,12 +444,12 @@ function runJob(j: Job) {
     } else if (j.stopping === 'stop') {
       // Recording was stopped on purpose: keep the file if there is one.
       const f = filePath && existsSync(filePath) ? filePath : findFinished(j.filename)
-      if (f) { j.path = f; j.size = sizeOf(f); endJob(j, 'done', { path: f, speed: '', eta: '', bytes: j.size }) }
+      if (f) saved(f)
       else if (isWin(process.platform)) {
         // Hard stop on Windows: try to turn the .part file(s) into a playable file.
         j.stopping = null
         void salvageRecording(j, ffmpeg).then((sv) => {
-          if (sv) { j.path = sv; j.size = sizeOf(sv); endJob(j, 'done', { path: sv, speed: '', eta: '', bytes: j.size }) }
+          if (sv) saved(sv)
           else { cleanPartials(j.folder, j.filename); endJob(j, 'error', { message: 'The recording was empty, so nothing was saved.', speed: '', eta: '' }) }
           pump()
         })
@@ -388,7 +458,7 @@ function runJob(j: Job) {
       else { cleanPartials(j.folder, j.filename); endJob(j, 'error', { message: 'The recording was empty, so nothing was saved.', speed: '', eta: '' }) }
     } else if (code === 0 || (filePath && existsSync(filePath))) {
       // A side step such as subtitles can fail after the video itself was saved. Keep the video.
-      endJob(j, 'done', { percent: 100, path: filePath || j.folder, speed: '', eta: '' })
+      saved(filePath)
     } else {
       cleanPartials(j.folder, j.filename)
       endJob(j, 'error', { message: friendlyError(errAll, st.browser), fix: errorFix(errAll, st.browser), speed: '', eta: '' })
@@ -466,6 +536,7 @@ function runItem(j: Job, it: Item) {
     it.message = 'The download tool could not start.'
     setItem(j, it, 'error', { message: it.message, speed: '', eta: '' }); refreshGroup(j); pump()
   })
+  const saved = () => setItem(j, it, 'done', { percent: 100, speed: '', eta: '', note: '', path: it.path })
   child.on('close', (code) => {
     it.child = undefined
     const stop = it.stopping
@@ -476,7 +547,19 @@ function runItem(j: Job, it: Item) {
     else if (code === 0 || (filePath && existsSync(filePath))) {
       // A side step such as subtitles can fail after the video itself was saved. Keep the video.
       it.path = filePath || it.path
-      setItem(j, it, 'done', { percent: 100, speed: '', eta: '', path: it.path })
+      if (j.options.quality === 'tv' && filePath) {
+        makeTvFile(it, filePath, (p) => itemPatch(j, it.index, p), (r) => {
+          const why = it.stopping
+          it.stopping = null
+          if (r === 'stopped' && why === 'remove') j.items = j.items.filter((x) => x !== it)
+          else if (r === 'stopped') setItem(j, it, 'cancelled', { percent: 0, speed: '', eta: '', note: '', message: '' })
+          else if (r === 'failed') { it.message = TV_FAILED; setItem(j, it, 'error', { message: it.message, speed: '', eta: '', note: '' }) }
+          else { const n = sizeOf(filePath); j.size += n - it.size; it.size = n; saved() }
+          refreshGroup(j); pump()
+        })
+        return
+      }
+      saved()
     } else {
       cleanItem(j, it)
       it.message = friendlyError(errAll, st.browser); it.fix = errorFix(errAll, st.browser)
@@ -490,6 +573,7 @@ function runItem(j: Job, it: Item) {
 // One command for one video. `refresh: false` lets a group command change many videos and refresh the card once.
 function applyItem(j: Job, it: Item, cmd: ItemCmd, refresh = true) {
   if (it.stopping === 'remove' || !itemNext(it.state, cmd)) return
+  if (cmd === 'pause' && it.converting) return // a conversion cannot continue later, so it runs to the end
   const live = it.state === 'running' && !!it.child
   if (cmd === 'pause') { if (live) { it.stopping = 'pause'; killTree(it.child) } else setItem(j, it, 'paused') }
   else if (cmd === 'resume') setItem(j, it, 'waiting')
@@ -566,6 +650,7 @@ function control(id: string, action: 'pause' | 'resume' | 'retry' | 'cancel' | '
   if (!j) return
   if (j.batch) { if (action !== 'stop') { controlGroup(j, action); pump() } return }
   const live = j.state === 'running' && j.child
+  if (j.converting && (action === 'pause' || action === 'stop')) return
   if (action === 'pause') {
     if (live) { j.stopping = 'pause'; killTree(j.child) }
     else if (j.state === 'waiting') setState(j, 'paused')
@@ -604,11 +689,13 @@ function createWindow() {
   win = new BrowserWindow({
     width: 560, height: 720, minWidth: 520, minHeight: 640, resizable: true,
     backgroundColor: '#141416',
+    ...(quiet ? { show: false, opacity: 0, focusable: false, skipTaskbar: true } : {}),
     ...(isWin(process.platform)
       ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 56 }, icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.ico') }
       : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 16 } }),
-    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: !quiet }
   })
+  if (quiet) { win.setOpacity(0); win.setIgnoreMouseEvents(true); win.showInactive() }
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.env['ELECTRON_RENDERER_URL']) win.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -690,7 +777,10 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
 })
 app.on('before-quit', () => {
-  for (const j of jobs.values()) { j.stopping = 'cancel'; killTree(j.child); for (const it of j.items) { it.stopping = 'cancel'; killTree(it.child) } }
+  for (const j of jobs.values()) for (const x of [j, ...j.items]) {
+    x.stopping = 'cancel'; killTree(x.child)
+    if (x.converting && x.path) try { rmSync(tvTempName(x.path), { force: true }) } catch { /* still open on Windows */ }
+  }
   for (const c of probes.values()) killTree(c)
 })
 app.on('window-all-closed', () => app.quit())

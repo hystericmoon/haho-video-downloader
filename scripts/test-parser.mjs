@@ -1,4 +1,5 @@
 import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
+import { TV_FORMAT, TV_SORT, tvArgs, tvPlan, tvProgress, tvReady, tvTempName } from '../src/main/tv.ts'
 import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
 import { buildProbeArgs, parseProbe, formatDuration, estimateSizes, maxHeightOf, pillHints } from '../src/main/playlist.ts'
 import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText, startOrder, applyOrder, moveWithin, settleOrder } from '../src/main/queue.ts'
@@ -777,4 +778,47 @@ test('app update: restart waits for running downloads', () => {
   assert.equal(restartDecision(['done', 'error', 'cancelled', 'paused']), 'restart')
   assert.equal(restartDecision(['done', 'running']), 'ask')
   assert.equal(restartDecision(['waiting']), 'ask')
+})
+
+const pr = (v = {}, a = {}, extra = []) => ({ format: { duration: '10.5' }, streams: [
+  { codec_type: 'video', codec_name: 'h264', profile: 'High', level: 40, pix_fmt: 'yuv420p', width: 1920, height: 1080, avg_frame_rate: '30000/1001', ...v },
+  { codec_type: 'audio', codec_name: 'aac', channels: 2, sample_rate: '48000', ...a }, ...extra] })
+
+test('old TV: which files need a conversion', () => {
+  const ready = (...x) => tvReady(tvPlan(pr(...x)))
+  assert.ok(ready())
+  assert.ok(ready({ width: 1280, height: 720, avg_frame_rate: '60000/1001', level: 32 }), '720p at 60 plays')
+  assert.ok(!ready({ avg_frame_rate: '60/1', level: 42 }), '1080p at 60 is converted')
+  for (const v of [{ codec_name: 'av1' }, { codec_name: 'vp9' }, { codec_name: 'hevc' }, { width: 3840, height: 2160 }, { width: 1080, height: 1920 }, { pix_fmt: 'yuv420p10le' }, { profile: 'High 10' }, { level: 51 }])
+    assert.ok(!ready(v), JSON.stringify(v))
+  const opus = tvPlan(pr({}, { codec_name: 'opus' }))
+  assert.ok(opus.copyVideo && !opus.copyAudio)
+  assert.ok(!ready({}, { channels: 6 }))
+  assert.equal(opus.duration, 10.5)
+  assert.equal(tvPlan({ streams: [] }), null); assert.equal(tvPlan(null), null)
+  // a cover picture is not the video
+  const cover = { codec_type: 'video', codec_name: 'mjpeg', disposition: { attached_pic: 1 } }
+  assert.ok(ready({}, {}, [cover]))
+  const first = pr({ codec_name: 'vp9' }); first.streams.unshift(cover)
+  assert.equal(tvPlan(first).video, 1)
+})
+
+test('old TV: ffmpeg arguments and progress', () => {
+  const only = tvArgs(tvPlan(pr({}, { codec_name: 'opus' })), 'a.mp4', 'b.mp4')
+  assert.ok(!only.includes('libx264') && only.includes('-c:a'), 'only the sound is converted')
+  const both = tvArgs(tvPlan(pr({ codec_name: 'av1', avg_frame_rate: '60/1' })), 'a.mp4', 'b.mp4')
+  assert.equal(both[both.indexOf('-c:v:0') + 1], 'libx264'); assert.ok(both[both.indexOf('-filter:v:0') + 1].includes('fps=30'))
+  assert.ok(!both.includes('-c:a')); assert.equal(both.at(-1), 'b.mp4')
+  assert.equal(tvProgress('out_time_us=1500000'), 1.5); assert.equal(tvProgress('out_time_us=N/A'), null); assert.equal(tvProgress('speed=2x'), null)
+  assert.equal(tvTempName('/x/a.b (TV).mp4'), '/x/a.b (TV).ftv.mp4')
+})
+
+test('old TV: download arguments', () => {
+  const a = args({ quality: 'tv', videoFormat: 'mkv' })
+  assert.equal(val(a, '-f'), TV_FORMAT); assert.equal(val(a, '-S'), TV_SORT)
+  assert.equal(val(a, '--remux-video'), 'mp4', 'always MP4'); assert.equal(val(a, '--merge-output-format'), 'mp4')
+  assert.ok(val(a, '-o').endsWith('/%(title)s (TV).%(ext)s'), 'own file name')
+  assert.ok(!args({ quality: '1080' }).includes('-S'))
+  assert.equal(normalizeOptions({ quality: 'tv' }).quality, 'tv')
+  assert.equal(qualityLabel({ quality: 'tv', videoFormat: 'mkv', audioFormat: 'mp3' }), 'Old TV MP4')
 })

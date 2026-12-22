@@ -52,7 +52,7 @@ function Actions({ c, a, sum }: { c: Card; a: CardActions; sum: BatchSummary | n
   }
   return (
     <div className="actions">
-      {(s === 'running' || s === 'waiting') && c.live !== 'live' && <IconBtn tip="Pause" onClick={() => a.control(c.id, 'pause')}><IPause /></IconBtn>}
+      {(s === 'running' || s === 'waiting') && c.live !== 'live' && !c.note && <IconBtn tip="Pause" onClick={() => a.control(c.id, 'pause')}><IPause /></IconBtn>}
       {s === 'paused' && <IconBtn tip="Resume" onClick={() => a.control(c.id, 'resume')}><IPlay /></IconBtn>}
       {(s === 'error' || s === 'cancelled') && <IconBtn tip="Retry" onClick={() => a.control(c.id, 'retry')}><IRetry /></IconBtn>}
       {(s === 'running' || s === 'waiting' || s === 'paused' || s === 'probing') &&
@@ -73,7 +73,7 @@ function Status({ c, a, sum, place }: { c: Card; a: CardActions; sum: BatchSumma
     <div className="row meta"><span>Starts later</span>
       <button className="pill-btn" onClick={() => a.wait(c.id)}>Wait and record</button></div>
   )
-  if (c.state === 'running' && c.live === 'live') return (
+  if (c.state === 'running' && c.live === 'live' && !c.note) return (
     <div className="row meta">
       {c.bytes > 0
         ? <span className="live-info">Recording · <span className="live-time">{formatElapsed(c.elapsed)}</span> · <span className="live-size">{formatBytes(c.bytes)}</span></span>
@@ -85,7 +85,7 @@ function Status({ c, a, sum, place }: { c: Card; a: CardActions; sum: BatchSumma
   if (c.state === 'paused') return <div className="row meta"><span>Paused</span>{c.percent > 0 && <Percent value={c.percent} />}</div>
   if (c.state === 'probing') return <div className="meta">Checking link</div>
   if (c.state === 'running') {
-    const left = [displaySpeed(c.speed), c.eta && `${c.eta} left`].filter(Boolean).join(' · ')
+    const left = [c.note, displaySpeed(c.speed), c.eta && `${c.eta} left`].filter(Boolean).join(' · ')
     return <div className="row meta"><span>{left || 'Starting'}</span><Percent value={c.percent} /></div>
   }
   if (c.state === 'done') return (
@@ -133,7 +133,7 @@ function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
   const key = `${c.id}:${it.index}`
   const canPlay = st === 'done' && !!it.path && !a.gone(key)
   const run = () => a.play(key, it.path)
-  const left = st === 'running' ? [displaySpeed(it.speed), it.eta && `${it.eta} left`].filter(Boolean).join(' · ') || 'Starting'
+  const left = st === 'running' ? [it.note, displaySpeed(it.speed), it.eta && `${it.eta} left`].filter(Boolean).join(' · ') || 'Starting'
     : st === 'waiting' ? 'Waiting' : st === 'paused' ? 'Paused' : st === 'cancelled' ? 'Cancelled' : ''
   return (
     <motion.li layout={reduce ? false : 'position'} className={`sub ${st}`}
@@ -151,7 +151,7 @@ function SubRow({ c, it, a }: { c: Card; it: ItemView; a: CardActions }) {
         </div>
       </div>
       <div className="actions sub-actions">
-        {(st === 'waiting' || st === 'running') && <IconBtn tip="Pause video" onClick={act('pause')}><IPause /></IconBtn>}
+        {(st === 'waiting' || (st === 'running' && !it.note)) && <IconBtn tip="Pause video" onClick={act('pause')}><IPause /></IconBtn>}
         {st === 'paused' && <IconBtn tip="Resume video" onClick={act('resume')}><IPlay /></IconBtn>}
         {(st === 'error' || st === 'cancelled') && <IconBtn tip="Retry video" onClick={act('retry')}><IRetry /></IconBtn>}
         {(st === 'waiting' || st === 'running' || st === 'paused') && <IconBtn tip="Cancel video" onClick={act('cancel')}><IStop /></IconBtn>}
@@ -173,7 +173,7 @@ export function JobCard({ c, a, place }: { c: Card; a: CardActions; place?: numb
   const group = c.kind === 'playlist'
   const sum = group ? summarize(c.items) : null
   const percent = sum ? sum.percent : c.percent
-  const showBar = (c.state === 'running' && c.live !== 'live') || c.state === 'paused' || (group && c.state === 'waiting' && percent > 0)
+  const showBar = (c.state === 'running' && (c.live !== 'live' || !!c.note)) || c.state === 'paused' || (group && c.state === 'waiting' && percent > 0)
   const title = c.title || (c.state === 'error' ? 'Could not download' : 'Getting video details')
   const err = c.state === 'error'
   // Finished video: thumbnail and title play it. Finished batch: the thumbnail opens the folder.

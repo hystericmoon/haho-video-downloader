@@ -14,6 +14,7 @@ export function formatBytes(n: number): string {
 
 export function qualityLabel(o: { quality: string; videoFormat: string; audioFormat: string }, live = false): string {
   if (live) return 'Live recording'
+  if (o.quality === 'tv') return 'Old TV MP4'
   const q = o.quality === 'best' ? 'Best' : o.quality === '4k' ? '4K' : o.quality === 'audio' ? '' : `${o.quality}p`
   return o.quality === 'audio' ? `Audio ${o.audioFormat.toUpperCase()}` : `${q} ${o.videoFormat.toUpperCase()}`
 }

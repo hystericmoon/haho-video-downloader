@@ -1,6 +1,6 @@
 # Haho Video Downloader
 
-A small desktop app that downloads videos and playlists from many sites. Paste a link, pick video or audio and a quality, press Download. It has a dark glass look, a queue, history, subtitles, cutting a part of a video, and runs on Mac (Apple silicon) and Windows (x64).
+A small desktop app that downloads videos and playlists from many sites. Paste a link, pick video or audio and a quality, press Download. The **Old TV** quality makes files that TVs from about 2013 can play from a USB drive (H.264 and AAC in MP4, up to 1080p), and converts a video when needed. It has a dark glass look, a queue, history, subtitles, cutting a part of a video, and runs on Mac (Apple silicon) and Windows (x64).
 
 Under the hood it uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org/).
 
@@ -26,7 +26,7 @@ npm run dev            # run with live reload
 npm run package        # Mac app in dist/
 npm run package:win    # Windows installer in dist/
 npm run test:parser    # fast unit tests
-npm run test:e2e       # full tests with the real app (slow, needs network)
+npm run test:e2e       # full tests with the real app (slow, needs network). Windows stay invisible; E2E_SHOW=1 shows them
 ```
 
 ## Release

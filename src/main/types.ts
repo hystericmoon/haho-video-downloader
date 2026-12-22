@@ -1,5 +1,6 @@
 // Shared types. No imports, no runtime dependencies on Electron.
-export type Quality = 'best' | '4k' | '1080' | '720' | 'audio'
+// 'tv' = plays on an old TV: H.264 + AAC in MP4, at most 1080p. Converted when needed.
+export type Quality = 'best' | '4k' | '1080' | '720' | 'tv' | 'audio'
 export type VideoFormat = 'mp4' | 'mkv'
 export type AudioFormat = 'mp3' | 'm4a' | 'flac'
 export type SubMode = 'off' | 'file' | 'embed'
@@ -73,13 +74,14 @@ export type JobState = 'probing' | 'waiting' | 'running' | 'paused' | 'done' | '
 export type ItemStatus = 'waiting' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'
 export type ItemAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove'
 
-export interface ItemView { index: number; id: string; title: string; duration: number | null; thumbnail: string; status: ItemStatus; percent: number; speed: string; eta: string; path: string; message: string }
+export interface ItemView { index: number; id: string; title: string; duration: number | null; thumbnail: string; status: ItemStatus; percent: number; speed: string; eta: string; path: string; message: string; note?: string }
 
 export interface JobView {
   id: string; url: string; kind: 'single' | 'playlist'; state: JobState
   title: string; thumbnail: string; site: string; domain: string
   percent: number; speed: string; eta: string; path: string; message: string
   live: LiveKind; bytes: number; elapsed: number; fix: Fix
+  note?: string // what a running job does after the download, such as "Converting for TV"
   items: ItemView[]
 }
 

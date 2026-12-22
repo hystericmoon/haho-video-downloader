@@ -1,7 +1,8 @@
 // Pure yt-dlp argument builders. No Electron imports, so they can be tested from plain node.
 import type { AudioFormat, Browser, FileOptions, Quality, SpeedLimit, SubMode, VideoFormat } from './types.ts'
+import { TV_FORMAT, TV_SORT } from './tv.ts'
 
-export const QUALITIES: Quality[] = ['best', '4k', '1080', '720', 'audio']
+export const QUALITIES: Quality[] = ['best', '4k', '1080', '720', 'tv', 'audio']
 export const VIDEO_FORMATS: VideoFormat[] = ['mp4', 'mkv']
 export const AUDIO_FORMATS: AudioFormat[] = ['mp3', 'm4a', 'flac']
 export const SUB_MODES: SubMode[] = ['off', 'file', 'embed']
@@ -122,7 +123,11 @@ export function siteFolderName(url: string): string {
   return safeFolderName(main.charAt(0).toUpperCase() + main.slice(1))
 }
 
+// The file type the download ends with. Old TV is always MP4.
+export const containerOf = (o: FileOptions): string => (o.quality === 'audio' ? o.audioFormat : o.quality === 'tv' ? 'mp4' : o.videoFormat)
+
 export function formatSelector(o: FileOptions): string {
+  if (o.quality === 'tv') return TV_FORMAT
   if (o.quality === 'audio') return o.audioFormat === 'm4a' ? 'bestaudio[ext=m4a]/bestaudio/best' : 'bestaudio/best'
   const cap = o.quality === 'best' ? 0 : o.quality === '4k' ? 2160 : Number(o.quality)
   const h = cap ? `[height<=${cap}]` : ''
@@ -175,10 +180,11 @@ export function buildArgs(a: ArgInput): string[] {
   if (a.live) args.push(...liveArgs(a.url, o.liveFromStart, a.live.wait === true))
 
   args.push('-f', formatSelector(o))
+  if (o.quality === 'tv') args.push('-S', TV_SORT)
   if (audio) {
     args.push('-x', '--audio-format', o.audioFormat, '--audio-quality', '0')
   } else {
-    args.push('--merge-output-format', o.videoFormat, '--remux-video', o.videoFormat)
+    args.push('--merge-output-format', containerOf(o), '--remux-video', containerOf(o))
   }
 
   if (o.subs === 'file' || (o.subs === 'embed' && !audio)) {
@@ -199,9 +205,11 @@ export function buildArgs(a: ArgInput): string[] {
   if (cut.ok && cut.section) args.push('--download-sections', cut.section, '--force-keyframes-at-cuts')
 
   const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.batch?.siteUrl ?? a.url))}`
+  // Its own name, so it never meets a file of the same video in another quality.
+  const name = o.quality === 'tv' ? '%(title)s (TV).%(ext)s' : '%(title)s.%(ext)s'
   const out = a.batch
-    ? `${base}/${escTemplate(safeFolderName(a.batch.title))}/${String(a.batch.index).padStart(3, '0')} - %(title)s.%(ext)s`
-    : `${base}/%(title)s.%(ext)s`
+    ? `${base}/${escTemplate(safeFolderName(a.batch.title))}/${String(a.batch.index).padStart(3, '0')} - ${name}`
+    : `${base}/${name}`
   args.push(
     '-o', out,
     '--progress-template', 'download:VDPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',

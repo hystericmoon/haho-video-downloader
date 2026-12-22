@@ -1,12 +1,13 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { validateCut } from '../main/args'
+import { containerOf, validateCut } from '../main/args'
 import { formatBytes } from '../main/format'
 import { pillHints } from '../main/playlist'
 import type { FileOptions, Quality, SizeTable } from './types'
 import { IChevron, Seg, Switch } from './ui'
 
-export const QUALITY_OPTIONS: { id: Exclude<Quality, 'audio'>; label: string }[] = [
-  { id: 'best', label: 'Best' }, { id: '4k', label: '4K' }, { id: '1080', label: '1080p' }, { id: '720', label: '720p' }
+export const QUALITY_OPTIONS: { id: Exclude<Quality, 'audio'>; label: string; hint?: string }[] = [
+  { id: 'best', label: 'Best' }, { id: '4k', label: '4K' }, { id: '1080', label: '1080p' }, { id: '720', label: '720p' },
+  { id: 'tv', label: 'Old TV', hint: 'Plays on TVs from about 2013. MP4, up to 1080p. Some videos are converted, which takes longer.' }
 ]
 export const AUDIO_OPTIONS: { id: FileOptions['audioFormat']; label: string }[] = [{ id: 'mp3', label: 'MP3' }, { id: 'm4a', label: 'M4A' }, { id: 'flac', label: 'FLAC' }]
 
@@ -32,7 +33,8 @@ export function TypeQuality({ options, set, sizes, maxHeight = null, idp = '', a
           <Seg id={`${idp}q`} label="Quality" value={options.quality as Exclude<Quality, 'audio'>}
             options={QUALITY_OPTIONS.map((o) => {
               const dim = !!hints && (hints.dim as string[]).includes(o.id)
-              return { ...o, note: hints?.sizes[o.id] ? formatBytes(hints.sizes[o.id]!) : undefined, dim, hint: dim ? `This video has no ${o.label}. You get the best available.` : undefined }
+              const size = o.id === 'tv' ? undefined : hints?.sizes[o.id]
+              return { ...o, note: size ? formatBytes(size) : undefined, dim, hint: dim ? `This video has no ${o.label}. You get the best available.` : o.hint }
             })} onChange={(q) => set({ quality: q })} />
         </motion.div>
       )}
@@ -46,7 +48,7 @@ export function TypeQuality({ options, set, sizes, maxHeight = null, idp = '', a
 }
 
 export function summary(o: FileOptions): string {
-  const p: string[] = [o.quality === 'audio' ? o.audioFormat.toUpperCase() : o.videoFormat.toUpperCase()]
+  const p: string[] = [containerOf(o).toUpperCase()]
   if (o.subs !== 'off') p.push('Subtitles')
   if (o.extras) p.push('Cover')
   if (o.sponsor) p.push('Skip sponsors')
@@ -63,6 +65,8 @@ export function OptionsFields({ options, set, idp = '' }: { options: FileOptions
       {audio
         ? <div className="opt-row"><span className="opt-label">Audio format</span>
             <Seg id={`${idp}af`} small label="Audio format" value={options.audioFormat} onChange={(v) => set({ audioFormat: v })} options={AUDIO_OPTIONS} /></div>
+        : options.quality === 'tv'
+        ? <div className="opt-help">Old TV saves MP4 files that TVs from about 2013 can play. Some videos are converted, which takes longer.</div>
         : <div className="opt-row"><span className="opt-label">Video format</span>
             <Seg id={`${idp}vf`} small label="Video format" value={options.videoFormat} onChange={(v) => set({ videoFormat: v })}
               options={[{ id: 'mp4', label: 'MP4' }, { id: 'mkv', label: 'MKV' }]} /></div>}

@@ -16,6 +16,8 @@ const SAVE = join(SCRATCH, 'downloads')
 const SHOTS = join(SCRATCH, 'screenshots')
 const SHOTS1 = process.env.E2E_SHOTS1 || join(process.env.VD_SHOTS || join(tmpdir(), 'haho-e2e-shots'), 'part1')
 const SHOTS2 = process.env.E2E_SHOTS2 || join(process.env.VD_SHOTS || join(tmpdir(), 'haho-e2e-shots'), 'part2')
+// The test windows are invisible and never take the focus. Set E2E_SHOW=1 to watch them.
+if (!process.env.E2E_SHOW) process.env.VD_QUIET = '1'
 const userData = mkdtempSync(join(tmpdir(), 'vd-e2e-'))
 const ZOO = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
 const BBB = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
@@ -193,8 +195,9 @@ test('2. audio mp3', { timeout: 180000 }, async () => {
   cleanFolder()
   await page.click('main [aria-label="Type"] [role=radio]:has-text("Audio")')
   assert.equal(await page.locator('main [aria-label="Type"] [aria-checked=true]').innerText(), 'Audio')
+  const before = await page.locator('.card').count()
   await submit(ZOO)
-  const card = page.locator('.card').last()
+  const card = page.locator('.card').nth(before) // not the finished card of the test before
   await card.locator('.check').waitFor({ timeout: 120000 })
   await card.locator('button:has-text("Show in Finder")').waitFor()
   assert.match(await card.locator('.title').innerText(), /Me at the zoo/)
@@ -286,7 +289,7 @@ test('7. options in Settings, validation and settings file', async () => {
   assert.equal(await page.locator('#opt-body').count(), 0)
   await openSettings()
   const labels = await group('Quality').locator('[role=radio]').allInnerTexts()
-  assert.deepEqual(labels, ['Best', '4K', '1080p', '720p'])
+  assert.deepEqual(labels, ['Best', '4K', '1080p', '720p', 'Old TV'])
   assert.deepEqual(await group('Type').locator('[role=radio]').allInnerTexts(), ['Video', 'Audio'])
   assert.deepEqual(await group('Video format').locator('[role=radio]').allInnerTexts(), ['MP4', 'MKV'])
   assert.deepEqual(await group('Subtitles').locator('[role=radio]').allInnerTexts(), ['Off', 'Save as file', 'Put inside video'])
@@ -632,7 +635,7 @@ test('8e. Video / Audio switch changes the pills and the saved options', { timeo
   const saved = () => settingsFile(x.ud).options
   assert.deepEqual(await typeGroup(P).locator('[role=radio]').allInnerTexts(), ['Video', 'Audio'])
   assert.equal(await typeGroup(P).locator('[aria-checked=true]').innerText(), 'Video')
-  assert.deepEqual(await pills(P).allInnerTexts(), ['Best', '4K', '1080p', '720p'])
+  assert.deepEqual(await pills(P).allInnerTexts(), ['Best', '4K', '1080p', '720p', 'Old TV'])
   await P.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=aaa')
   await P.locator('.preview .pv-title:has-text("Clip aaa")').waitFor({ timeout: 20000 })
   assert.equal(await P.locator('.preview .pv-len').innerText(), '4:12')
@@ -750,7 +753,7 @@ test('8g. pills the video cannot fill are dimmed and show no size', { timeout: 1
   await P.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=low')
   await P.locator('.preview .pv-title:has-text("Clip low")').waitFor({ timeout: 20000 })
   await P.waitForTimeout(300)
-  assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 9.0 MB', '4K', '1080p', '720p'])
+  assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 9.0 MB', '4K', '1080p', '720p', 'Old TV'])
   assert.deepEqual(await pills(P).evaluateAll((l) => l.map((e) => e.classList.contains('dim'))), [false, true, true, true])
   assert.equal(await pills(P).nth(2).getAttribute('title'), 'This video has no 1080p. You get the best available.')
   assert.equal(await pills(P).nth(2).getAttribute('aria-description'), 'This video has no 1080p. You get the best available.')
@@ -1748,4 +1751,53 @@ test('26. top bar fade: list scrolls under it, buttons stay readable and clickab
   await P.locator('.panel').waitFor()
   await P.click('.panel .back'); await P.locator('.panel').waitFor({ state: 'detached' })
   await x.close()
+})
+
+test('32. Old TV: a video the TV cannot play is converted, cancel keeps the download, a good file is left alone', { timeout: 240000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vd-tv-')), out = join(dir, 'out'); mkdirSync(out)
+  const make = (name, sec, size, ...codec) => execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=60:d=${sec}`, '-f', 'lavfi', '-i', `sine=d=${sec}`, ...codec, '-shortest', join(dir, name)])
+  const vp9 = ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', '-strict', '-2']
+  make('bad.mp4', 4, '1920x1080', ...vp9)
+  make('long.mp4', 90, '1920x1080', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
+  make('good.mp4', 2, '1280x720', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
+  // A fake yt-dlp that "downloads" one of the files above, named by the id in the link.
+  const tool = join(dir, 'yt')
+  writeFileSync(tool, `#!/bin/bash
+[ "$1" = "--version" ] && { echo fake; exit 0; }
+[ "$1" = "--help" ] && exit 0
+url="\${@: -1}"; id="\${url##*v=}"
+if [[ " $* " == *" -J "* ]]; then echo "{\\"_type\\":\\"video\\",\\"title\\":\\"$id\\",\\"duration\\":4,\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"formats\\":[]}"; exit 0; fi
+out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+final="\${out//%(title)s/$id}"; final="\${final//%(ext)s/mp4}"
+mkdir -p "$(dirname "$final")"
+echo "VDMETA {\\"title\\":\\"$id\\",\\"thumbnail\\":\\"\\",\\"filename\\":\\"$final\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"playlist_index\\":null}"
+cp "${dir}/$id.mp4" "$final"
+echo "VDFILE $final"
+`); chmodSync(tool, 0o755)
+  const x = await launchExtra({ settings: { folder: out, options: { quality: '720' } }, env: { VD_YTDLP: tool } })
+  const P = x.p, saved = (id) => join(out, 'YouTube', `${id} (TV).mp4`)
+  const info = (f) => JSON.parse(execFileSync('/opt/homebrew/bin/ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', f], { encoding: 'utf8' })).streams
+  const go = async (id) => { await P.fill('input[aria-label="Video link"]', `https://www.youtube.com/watch?v=${id}`); await P.click('button.go'); return P.locator(`.card:has(.title:text-is("${id}"))`) }
+  try {
+    await P.locator('main [role=radiogroup][aria-label="Quality"]').getByRole('radio', { name: 'Old TV', exact: true }).click()
+    await assertLayout('old tv pill', P)
+    const bad = await go('bad')
+    await bad.locator('.check').waitFor({ timeout: 60000 })
+    const [v, a] = info(saved('bad'))
+    assert.deepEqual([v.codec_name, v.profile, v.width, v.height, v.pix_fmt, a.codec_name], ['h264', 'High', 1920, 1080, 'yuv420p', 'aac'])
+    assert.equal(v.avg_frame_rate, '30/1'); assert.ok(v.level <= 42)
+
+    const good = await go('good')
+    await good.locator('.check').waitFor({ timeout: 30000 })
+    assert.ok(readFileSync(saved('good')).equals(readFileSync(join(dir, 'good.mp4'))), 'a good file is not touched')
+
+    const long = await go('long')
+    await long.locator('.meta:has-text("Converting for TV")').waitFor({ timeout: 30000 })
+    assert.equal(await long.locator('button[aria-label="Pause"]').count(), 0, 'a conversion cannot pause')
+    await shot2('old-tv-converting.png', P)
+    await long.locator('button[aria-label="Cancel download"]').click()
+    await long.locator('.meta:has-text("Cancelled")').waitFor({ timeout: 15000 })
+    assert.deepEqual(readdirSync(join(out, 'YouTube')).sort(), ['bad (TV).mp4', 'good (TV).mp4', 'long (TV).mp4'], 'no work file is left')
+    assert.ok(readFileSync(saved('long')).equals(readFileSync(join(dir, 'long.mp4'))), 'the download is unchanged')
+  } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
 })

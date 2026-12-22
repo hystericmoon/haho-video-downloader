@@ -157,7 +157,7 @@ export default function App() {
   // Estimated size of the video in the field, when the preview already knows it.
   const sizeFor = (link: string): number | null => {
     const k = previewRef.current
-    return k?.link === link && k.kind === 'ready' && k.data.kind === 'video' ? k.data.sizes[optionsRef.current.quality] ?? null : null
+    return k?.link === link && k.kind === 'ready' && k.data.kind === 'video' ? k.data.sizes[optionsRef.current.quality === 'tv' ? '1080' : optionsRef.current.quality] ?? null : null
   }
   // Warns (and returns true) when the save folder's disk is too full. The user decides: Download anyway, or Change folder.
   const lowDisk = async (needed: number | null, force: () => void, retry: () => void): Promise<boolean> => {

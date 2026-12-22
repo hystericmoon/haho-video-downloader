@@ -296,3 +296,5 @@ button:focus-visible, input:focus-visible:not(.field input) { outline: 2px solid
 .card.dragging > .grip { cursor: grabbing; }
 .card.movable:focus-visible { outline: 2px solid rgba(157,180,255,.7); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .grip { transition: none; } }
+/* Five qualities with sizes: wider labels get more room, so "1080p · 904 MB" fits in the smallest window. */
+.seg:has(.sz) { grid-template-columns: repeat(var(--n, 4), auto); }
