@@ -871,10 +871,13 @@ test('12b. pause keeps the partial file, resume continues a full 720p download',
   assert.equal(files().filter((f) => /\.(part|ytdl)$/.test(f)).length, 0)
 })
 
-test('13. queue: 4 downloads with max 3, one waits then finishes', { timeout: 420000 }, async () => {
+test('13. queue: 4 downloads with max 3, one waits then finishes', { timeout: 420000 }, async (t) => {
   cleanFolder()
   await page.locator('.list-head button').click().catch(() => {})
   await configure({ quality: '720p' })
+  // Slow downloads, so the first three still run when the fourth is added, on any network.
+  await page.evaluate(() => window.api.setSettings({ speedLimit: 1 }))
+  t.after(() => page.evaluate(() => window.api.setSettings({ speedLimit: 0 })))
   const urls = [BBB, 'https://www.youtube.com/watch?v=9bZkp7q19f0', 'https://archive.org/details/BigBuckBunny_124', ZOO]
   for (const u of urls) {
     await submit(u)
@@ -1304,7 +1307,7 @@ test('23. keyboard: Cmd+V pastes into the field, Cmd+Enter downloads', { timeout
   await app.evaluate(({ clipboard }, t) => clipboard.writeText(t), ZOO)
   await page.keyboard.press('Meta+V')
   await page.waitForFunction((z) => document.querySelector('input[aria-label="Video link"]').value === z, ZOO, { timeout: 5000 })
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Video link', 'field gets focus')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Video link', null, { timeout: 5000 }) // the field gets the focus a moment later
   await page.keyboard.press('Meta+Enter')
   await page.waitForFunction(() => document.querySelectorAll('.card').length === 1)
   assert.equal(await page.inputValue('input[aria-label="Video link"]'), '')
