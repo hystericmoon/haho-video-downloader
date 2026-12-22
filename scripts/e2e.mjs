@@ -285,7 +285,9 @@ async function configure(c = {}) {
   await page.fill('.panel input[aria-label="From"]', o.from); await page.fill('.panel input[aria-label="To"]', o.to)
   await closeSettings()
 }
-const waitCard = async (cardLoc, timeout = 150000) => { await cardLoc.locator('.check').waitFor({ timeout }); await cardLoc.locator('button:has-text("Show in Finder")').waitFor() }
+const waitCard = async (cardLoc, timeout = 150000) => {
+  try { await cardLoc.locator('.check').waitFor({ timeout }) } catch (e) { throw new Error(`card did not finish: ${await cardLoc.innerText().catch(() => '')}\n${e.message}`) }
+  await cardLoc.locator('button:has-text("Show in Finder")').waitFor() }
 
 test('7. options in Settings, validation and settings file', async () => {
   cleanFolder()
@@ -761,7 +763,7 @@ test('8g. pills the video cannot fill are dimmed and show no size', { timeout: 1
   await P.locator('.preview .pv-title:has-text("Clip low")').waitFor({ timeout: 20000 })
   await P.waitForTimeout(300)
   assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 9.0 MB', '4K', '1080p', '720p', 'Old TV'])
-  assert.deepEqual(await pills(P).evaluateAll((l) => l.map((e) => e.classList.contains('dim'))), [false, true, true, true])
+  assert.deepEqual(await pills(P).evaluateAll((l) => l.map((e) => e.classList.contains('dim'))), [false, true, true, true, false])
   assert.equal(await pills(P).nth(2).getAttribute('title'), 'This video has no 1080p. You get the best available.')
   assert.equal(await pills(P).nth(2).getAttribute('aria-description'), 'This video has no 1080p. You get the best available.')
   assert.ok(Number(await pills(P).nth(2).locator('.lbl').evaluate((e) => getComputedStyle(e).opacity)) < 0.6, 'dimmed')
