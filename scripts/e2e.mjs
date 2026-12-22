@@ -54,7 +54,12 @@ const shot = (name) => page.screenshot({ path: join(SHOTS, name) })
 const walk = (dir, rel = '') => readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(dir, join(rel, e.name)) : [join(rel, e.name)])
 const files = () => walk(SAVE)
 const cleanFolder = () => readdirSync(SAVE).forEach((f) => rmSync(join(SAVE, f), { force: true, recursive: true }))
-const submit = async (url) => { await page.fill('input[aria-label="Video link"]', url); await page.click('button.go') }
+// Waits for the new card, so ".card".last() is never the finished card of the test before.
+const submit = async (url) => {
+  const before = await page.locator('.card').count()
+  await page.fill('input[aria-label="Video link"]', url); await page.click('button.go')
+  await page.waitForFunction((n) => document.querySelectorAll('.card').length > n, before, { timeout: 15000 })
+}
 const duration = (f) => parseFloat(execFileSync('/opt/homebrew/bin/ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', join(SAVE, f)], { encoding: 'utf8' }))
 const streams = (f) => execFileSync('/opt/homebrew/bin/ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name:stream_disposition=attached_pic', '-of', 'json', join(SAVE, f)], { encoding: 'utf8' })
 const shot1 = (name) => page.screenshot({ path: join(SHOTS1, name) })
@@ -195,9 +200,8 @@ test('2. audio mp3', { timeout: 180000 }, async () => {
   cleanFolder()
   await page.click('main [aria-label="Type"] [role=radio]:has-text("Audio")')
   assert.equal(await page.locator('main [aria-label="Type"] [aria-checked=true]').innerText(), 'Audio')
-  const before = await page.locator('.card').count()
   await submit(ZOO)
-  const card = page.locator('.card').nth(before) // not the finished card of the test before
+  const card = page.locator('.card').last()
   await card.locator('.check').waitFor({ timeout: 120000 })
   await card.locator('button:has-text("Show in Finder")').waitFor()
   assert.match(await card.locator('.title').innerText(), /Me at the zoo/)
@@ -326,7 +330,7 @@ test('7. options in Settings, validation and settings file', async () => {
 })
 
 let playlistFolder = ''
-test('8. playlist: pick 2 items, numbered files in a subfolder', { timeout: 300000 }, async () => {
+test('8. playlist: pick 2 items, numbered files in a subfolder', { timeout: 300000 }, async (t) => {
   cleanFolder()
   await configure({ quality: '720p' })
   await page.fill('input[aria-label="Video link"]', PLAYLIST)
@@ -360,6 +364,9 @@ test('8. playlist: pick 2 items, numbered files in a subfolder', { timeout: 3000
   await page.locator('.sheet-list .prow').first().locator('.cb').uncheck()
   await assertLayout('playlist sheet after ticking')
   assert.equal(await page.locator('.sheet-go').innerText(), 'Download 2 videos')
+  // One at a time, so "1 of 2 done" is on screen long enough to be seen.
+  await page.evaluate(() => window.api.setSettings({ maxParallel: 1 }))
+  t.after(() => page.evaluate(() => window.api.setSettings({ maxParallel: 3 })))
   await page.click('.sheet-go')
   await page.locator('.sheet').waitFor({ state: 'detached' })
   const card = page.locator('.card.group').first()
@@ -639,7 +646,7 @@ test('8e. Video / Audio switch changes the pills and the saved options', { timeo
   await P.fill('input[aria-label="Video link"]', 'https://www.youtube.com/watch?v=aaa')
   await P.locator('.preview .pv-title:has-text("Clip aaa")').waitFor({ timeout: 20000 })
   assert.equal(await P.locator('.preview .pv-len').innerText(), '4:12')
-  assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 904 MB', '4K · 904 MB', '1080p · 84 MB', '720p · 44 MB'])
+  assert.deepEqual(await pills(P).allInnerTexts(), ['Best · 904 MB', '4K · 904 MB', '1080p · 84 MB', '720p · 44 MB', 'Old TV'])
   await assertLayout('video pills with sizes', P)
   await typeGroup(P).getByRole('radio', { name: 'Audio', exact: true }).click()
   await P.locator('main [aria-label="Audio format"]').waitFor()
@@ -1289,6 +1296,7 @@ test('22. copied link chip: only on focus, only when on, remembers dismissed lin
 
 test('23. keyboard: Cmd+V pastes into the field, Cmd+Enter downloads', { timeout: 90000 }, async () => {
   await backToMain()
+  await cancelAllCards()
   await page.evaluate(() => document.activeElement && document.activeElement.blur())
   assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY')
   await app.evaluate(({ clipboard }, t) => clipboard.writeText(t), ZOO)
