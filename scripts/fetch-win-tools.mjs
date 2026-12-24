@@ -66,7 +66,9 @@ try {
   writeFileSync(zipPath, zip); mkdirSync(exDir)
   const base = zipName.replace(/\.zip$/, '')
   // Only the two programs we need are extracted. The unzip tool is never given a path from inside the archive.
-  execFileSync('unzip', ['-q', '-j', '-o', zipPath, `${base}/bin/ffmpeg.exe`, `${base}/bin/ffprobe.exe`, '-d', exDir], { stdio: 'inherit' })
+  const inZip = [`${base}/bin/ffmpeg.exe`, `${base}/bin/ffprobe.exe`]
+  if (process.platform === 'win32') execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-xf', zipPath, '-C', exDir, '--strip-components', '2', ...inZip], { stdio: 'inherit' })
+  else execFileSync('unzip', ['-q', '-j', '-o', zipPath, ...inZip, '-d', exDir], { stdio: 'inherit' })
 
   for (const f of WANT) {
     const src = join(work, f.startsWith('yt') ? '' : 'x', f)
