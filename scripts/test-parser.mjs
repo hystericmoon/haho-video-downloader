@@ -440,11 +440,11 @@ test('update checksum verification', () => {
 test('update release assets, timing and idle rule', () => {
   const base = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/'
   const rel = { tag_name: '2026.12.06', assets: [{ name: 'yt-dlp_macos', browser_download_url: base + 'yt-dlp_macos' }, { name: 'SHA2-256SUMS', browser_download_url: base + 'SHA2-256SUMS' }] }
-  assert.deepEqual(pickAssets(rel), { tag: '2026.12.06', binUrl: base + 'yt-dlp_macos', sumsUrl: base + 'SHA2-256SUMS' })
-  assert.equal(pickAssets({ ...rel, assets: [rel.assets[0]] }), null, 'needs the sums file')
-  assert.equal(pickAssets({ ...rel, assets: [{ ...rel.assets[0], browser_download_url: 'https://evil.example/yt-dlp_macos' }, rel.assets[1]] }), null, 'only official GitHub urls')
-  assert.equal(pickAssets({ ...rel, assets: [{ ...rel.assets[0], browser_download_url: 'https://github.com/other/repo/releases/download/1/yt-dlp_macos' }, rel.assets[1]] }), null)
-  assert.equal(pickAssets(null), null); assert.equal(pickAssets({ tag_name: '', assets: rel.assets }), null)
+  assert.deepEqual(pickAssets(rel, 'darwin'), { tag: '2026.12.06', binUrl: base + 'yt-dlp_macos', sumsUrl: base + 'SHA2-256SUMS' })
+  assert.equal(pickAssets({ ...rel, assets: [rel.assets[0]] }, 'darwin'), null, 'needs the sums file')
+  assert.equal(pickAssets({ ...rel, assets: [{ ...rel.assets[0], browser_download_url: 'https://evil.example/yt-dlp_macos' }, rel.assets[1]] }, 'darwin'), null, 'only official GitHub urls')
+  assert.equal(pickAssets({ ...rel, assets: [{ ...rel.assets[0], browser_download_url: 'https://github.com/other/repo/releases/download/1/yt-dlp_macos' }, rel.assets[1]] }, 'darwin'), null)
+  assert.equal(pickAssets(null, 'darwin'), null); assert.equal(pickAssets({ tag_name: '', assets: rel.assets }, 'darwin'), null)
   assert.ok(sameVersion('2026.12.06', '2026.12.06') && !sameVersion('2026.11.01', '2026.12.06') && !sameVersion('', '2026.12.06'))
   const now = 10 * DAY
   assert.equal(shouldAutoCheck({ now, last: 0, auto: false, hasAppTool: false }), true, 'first run')
@@ -456,7 +456,7 @@ test('update release assets, timing and idle rule', () => {
 })
 
 test('tool selection order', async () => {
-  const c = toolCandidates('/ud')
+  const c = toolCandidates('/ud', 'darwin')
   assert.deepEqual(c.map((x) => x.path), ['/ud/bin/yt-dlp', '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp'])
   const all = () => true, v = (p) => `v:${p}`
   assert.equal((await selectTool(c, all, v)).path, '/ud/bin/yt-dlp'); assert.equal((await selectTool(c, all, v)).source, 'app')
