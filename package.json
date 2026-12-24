@@ -1,6 +1,6 @@
 {
   "name": "haho-video-downloader",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Download videos and playlists from many sites with a simple, dark glass app for Mac and Windows.",
   "main": "out/main/index.js",
   "author": "hystericmoon",
