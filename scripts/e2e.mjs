@@ -1772,7 +1772,8 @@ test('32. Old TV: a video the TV cannot play is converted, cancel keeps the down
   const vp9 = ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', '-strict', '-2']
   make('bad.mp4', 4, '1920x1080', ...vp9)
   make('long.mp4', 90, '1920x1080', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
-  make('good.mp4', 2, '1280x720', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
+  make('good.mp4', 2, '1280x720', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart')
+  make('hdr.mp4', 2, '2560x1440', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-profile:v', '2', '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc', '-c:a', 'libopus', '-strict', '-2')
   // A fake yt-dlp that "downloads" one of the files above, named by the id in the link.
   const tool = join(dir, 'yt')
   writeFileSync(tool, `#!/bin/bash
@@ -1798,11 +1799,27 @@ echo "VDFILE $final"
     await bad.locator('.check').waitFor({ timeout: 60000 })
     const [v, a] = info(saved('bad'))
     assert.deepEqual([v.codec_name, v.profile, v.width, v.height, v.pix_fmt, a.codec_name], ['h264', 'High', 1920, 1080, 'yuv420p', 'aac'])
-    assert.equal(v.avg_frame_rate, '30/1'); assert.ok(v.level <= 42)
+    assert.equal(v.avg_frame_rate, '30/1'); assert.ok(v.level <= 41)
 
     const good = await go('good')
     await good.locator('.check').waitFor({ timeout: 30000 })
     assert.ok(readFileSync(saved('good')).equals(readFileSync(join(dir, 'good.mp4'))), 'a good file is not touched')
+
+    // 10-bit HDR stays HDR: HEVC in MKV, and the first MP4 is gone.
+    const hdr = await go('hdr')
+    await hdr.locator('.check').waitFor({ timeout: 60000 })
+    const [hv, ha] = info(join(out, 'YouTube', 'hdr (TV).mkv'))
+    assert.deepEqual([hv.codec_name, hv.profile, hv.width, hv.height, hv.pix_fmt, hv.color_transfer, hv.color_primaries, ha.codec_name], ['hevc', 'Main 10', 1920, 1080, 'yuv420p10le', 'smpte2084', 'bt2020', 'aac'])
+    assert.ok(!existsSync(saved('hdr')))
+
+    // The same in a playlist: the HDR video and the normal one, each with its own final file.
+    await P.evaluate((u) => { window.__tv = []; window.api.onProgress((e) => { if (e.type === 'item' && e.patch.status === 'done') window.__tv.push(e.patch.path) })
+      return window.api.enqueue({ id: 'tvlist', url: u + 'list', options: { quality: 'tv' }, playlist: { title: 'List', indexes: [1, 2], ids: ['hdr', 'bad'], urls: [u + 'hdr', u + 'bad'] } }) }, 'https://www.youtube.com/watch?v=')
+    await P.waitForFunction(() => window.__tv.length === 2, null, { timeout: 60000 })
+    const list = join(out, 'YouTube', 'List')
+    assert.deepEqual(readdirSync(list).sort(), ['001 - hdr (TV).mkv', '002 - bad (TV).mp4'])
+    assert.deepEqual((await P.evaluate(() => window.__tv)).sort(), readdirSync(list).sort().map((f) => join(list, f)))
+    rmSync(list, { recursive: true })
 
     const long = await go('long')
     await long.locator('.meta:has-text("Converting for TV")').waitFor({ timeout: 30000 })
@@ -1810,7 +1827,7 @@ echo "VDFILE $final"
     await shot2('old-tv-converting.png', P)
     await long.locator('button[aria-label="Cancel download"]').click()
     await long.locator('.meta:has-text("Cancelled")').waitFor({ timeout: 15000 })
-    assert.deepEqual(readdirSync(join(out, 'YouTube')).sort(), ['bad (TV).mp4', 'good (TV).mp4', 'long (TV).mp4'], 'no work file is left')
+    assert.deepEqual(readdirSync(join(out, 'YouTube')).sort(), ['bad (TV).mp4', 'good (TV).mp4', 'hdr (TV).mkv', 'long (TV).mp4'], 'no work file is left')
     assert.ok(readFileSync(saved('long')).equals(readFileSync(join(dir, 'long.mp4'))), 'the download is unchanged')
   } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
 })

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { join, basename, dirname, extname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
@@ -10,7 +10,8 @@ import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runt
 import { applyOrder, clampParallel, groupState, itemNext, pickToStart, startOrder } from './queue'
 import type { ItemCmd, ItemState } from './queue'
 import { formatElapsed, qualityLabel } from './format'
-import { TV_PROBE_ARGS, tvArgs, tvPlan, tvProgress, tvReady, tvTempName } from './tv'
+import { mp4FastStart, softwareEncoder, TV_ENCODERS, TV_PROBE_ARGS, tvArgs, tvEncoderTest, tvFinalName, tvPlan, tvProgress, tvReady, tvTempName, tvVerified } from './tv'
+import type { TvEncoder, TvPlan } from './tv'
 import { dockPlan, notifyDecision } from './alerts'
 import { isKnownPath } from './play'
 import { addEntry, loadHistory, removeEntry, writeJsonAtomic } from './history'
@@ -311,17 +312,40 @@ async function salvageRecording(j: Job, ffmpeg: string): Promise<string> {
 // ---- Old TV: check the finished file and convert it when the TV cannot play it ----
 const TV_FAILED = 'The video is saved, but it could not be converted for the TV.'
 type TvPatch = { percent: number; speed: string; eta: string; note: string }
+
+// The graphics card encoder that works on this computer, or null. Tested once, at the start of the app. The Mac uses the processor.
+let tvHardware: Promise<Record<'h264' | 'hevc', TvEncoder | null>> | null = null
+const findTvHardware = () => (tvHardware ??= (async () => {
+  const ffmpeg = isWin(process.platform) ? findTool('ffmpeg') : null
+  const first = async (kind: 'h264' | 'hevc') => {
+    if (!ffmpeg) return null
+    for (const e of TV_ENCODERS[kind].slice(0, -1)) {
+      if (await new Promise<boolean>((res) => { execFile(ffmpeg, tvEncoderTest(e), { windowsHide: true, timeout: 20000 }, (err) => res(!err)) })) return e
+    }
+    return null
+  }
+  return { h264: await first('h264'), hevc: await first('hevc') }
+})())
+
+function fastStart(file: string): boolean {
+  let fd = -1
+  try {
+    fd = openSync(file, 'r')
+    return mp4FastStart((pos) => { const b = Buffer.alloc(16); return b.subarray(0, readSync(fd, b, 0, 16, pos)) })
+  } catch { return true } finally { if (fd >= 0) closeSync(fd) }
+}
+
 // `who` is the job or the batch video. Its child is always the running tool, so cancel and quit work as in a download.
-// The original file is replaced only after a full conversion.
-function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, end: (r: 'ok' | 'failed' | 'stopped') => void) {
+// The original file is replaced only after a full conversion and a check of the new file. `path` is the final file (HDR ends as MKV).
+function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, end: (r: 'ok' | 'failed' | 'stopped', path: string) => void) {
   const ffmpeg = findTool('ffmpeg'), ffprobe = findTool('ffprobe')
-  if (!ffmpeg || !ffprobe) { end('failed'); return }
+  if (!ffmpeg || !ffprobe) { end('failed', file); return }
   who.converting = true
-  const tmp = tvTempName(file)
-  const finish = (r: 'ok' | 'failed' | 'stopped') => {
+  let tmp = tvTempName(file)
+  const finish = (r: 'ok' | 'failed' | 'stopped', path = file) => {
     who.child = undefined; who.converting = false
     if (r !== 'ok') try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
-    end(r)
+    end(r, path)
   }
   const run = (tool: string, args: string[], onOut: (s: string) => void, then: (ok: boolean) => void) => {
     let over = false
@@ -332,28 +356,49 @@ function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, 
     child.on('error', () => once(false))
     child.on('close', (code) => once(code === 0))
   }
-  let json = ''
-  run(ffprobe, [...TV_PROBE_ARGS, file], (s) => { json += s }, (ok) => {
-    let plan: ReturnType<typeof tvPlan> = null
-    try { if (ok) plan = tvPlan(JSON.parse(json)) } catch { /* not readable */ }
+  const check = (f: string, then: (p: TvPlan | null) => void) => {
+    let json = ''
+    run(ffprobe, [...TV_PROBE_ARGS, f], (s) => { json += s }, (ok) => {
+      let plan: TvPlan | null = null
+      try { if (ok) plan = tvPlan(JSON.parse(json), fastStart(f)) } catch { /* not readable */ }
+      then(plan)
+    })
+  }
+  check(file, (plan) => {
     if (!plan) return finish('failed')
     if (tvReady(plan)) return finish('ok')
-    const total = plan.duration, began = Date.now()
+    tmp = tvTempName(file, plan.hdr)
     const show = (percent: number, eta: string) => patch({ percent, speed: '', eta, note: 'Converting for TV' })
-    show(0, '')
-    let buf = ''
-    run(ffmpeg, tvArgs(plan, file, tmp), (s) => {
-      buf += s; const lines = buf.split('\n'); buf = lines.pop() ?? ''
-      for (const l of lines) {
-        const at = tvProgress(l)
-        if (at === null || !(at > 0) || !(total > 0)) continue
-        const part = Math.min(1, at / total)
-        show(part * 100, formatElapsed((Date.now() - began) / 1000 * (1 - part) / part))
-      }
-    }, (done) => {
-      if (!done || sizeOf(tmp) === 0) return finish('failed')
-      try { renameSync(tmp, file) } catch { return finish('failed') }
-      finish('ok')
+    const convert = (encoders: TvEncoder[]) => {
+      const total = plan.duration, began = Date.now()
+      const next = () => (encoders.length > 1 ? convert(encoders.slice(1)) : finish('failed'))
+      show(0, '')
+      let buf = ''
+      run(ffmpeg, tvArgs(plan, file, tmp, encoders[0]), (s) => {
+        buf += s; const lines = buf.split('\n'); buf = lines.pop() ?? ''
+        for (const l of lines) {
+          const at = tvProgress(l)
+          if (at === null || !(at > 0) || !(total > 0)) continue
+          const part = Math.min(1, at / total)
+          show(part * 100, formatElapsed((Date.now() - began) / 1000 * (1 - part) / part))
+        }
+      }, (done) => {
+        if (!done || sizeOf(tmp) === 0) return next()
+        check(tmp, (made) => {
+          if (!tvVerified(plan, made)) return next()
+          const final = tvFinalName(file, plan.hdr)
+          try { renameSync(tmp, final) } catch { return finish('failed') }
+          if (final !== file) try { rmSync(file, { force: true }) } catch { /* still open on Windows */ }
+          finish('ok', final)
+        })
+      })
+    }
+    const kind = plan.hdr ? 'hevc' : 'h264'
+    if (plan.copyVideo) return convert([softwareEncoder(kind)]) // the encoder is not used
+    void findTvHardware().then((hw) => {
+      if (who.stopping) return finish('stopped')
+      const h = hw[kind]
+      convert(h ? [h, softwareEncoder(kind)] : [softwareEncoder(kind)])
     })
   })
 }
@@ -423,11 +468,11 @@ function runJob(j: Job) {
     const ok = () => { j.path = f || j.path; if (f) j.size = sizeOf(f); endJob(j, 'done', { percent: 100, path: f || j.folder, speed: '', eta: '', note: '', ...(j.live ? { bytes: j.size } : {}) }) }
     if (j.options.quality !== 'tv' || !f) { ok(); return }
     j.stopping = null; j.path = f
-    makeTvFile(j, f, (p) => jobPatch(j, p), (r) => {
+    makeTvFile(j, f, (p) => jobPatch(j, p), (r, made) => {
       if (r === 'stopped' && j.stopping === 'remove') jobs.delete(j.id)
       else if (r === 'stopped') endJob(j, 'cancelled', { speed: '', eta: '', note: '' })
       else if (r === 'failed') endJob(j, 'error', { message: TV_FAILED, speed: '', eta: '', note: '' })
-      else ok()
+      else { f = made; ok() }
       pump()
     })
   }
@@ -548,13 +593,13 @@ function runItem(j: Job, it: Item) {
       // A side step such as subtitles can fail after the video itself was saved. Keep the video.
       it.path = filePath || it.path
       if (j.options.quality === 'tv' && filePath) {
-        makeTvFile(it, filePath, (p) => itemPatch(j, it.index, p), (r) => {
+        makeTvFile(it, filePath, (p) => itemPatch(j, it.index, p), (r, made) => {
           const why = it.stopping
           it.stopping = null
           if (r === 'stopped' && why === 'remove') j.items = j.items.filter((x) => x !== it)
           else if (r === 'stopped') setItem(j, it, 'cancelled', { percent: 0, speed: '', eta: '', note: '', message: '' })
           else if (r === 'failed') { it.message = TV_FAILED; setItem(j, it, 'error', { message: it.message, speed: '', eta: '', note: '' }) }
-          else { const n = sizeOf(filePath); j.size += n - it.size; it.size = n; saved() }
+          else { const n = sizeOf(made); j.size += n - it.size; it.size = n; it.path = made; jobPatch(j, { path: made }); saved() }
           refreshGroup(j); pump()
         })
         return
@@ -774,12 +819,13 @@ app.whenReady().then(() => {
   refreshTool().then(autoCheck)
   setInterval(autoCheck, 3600e3)
   createWindow()
+  void findTvHardware()
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
 })
 app.on('before-quit', () => {
   for (const j of jobs.values()) for (const x of [j, ...j.items]) {
     x.stopping = 'cancel'; killTree(x.child)
-    if (x.converting && x.path) try { rmSync(tvTempName(x.path), { force: true }) } catch { /* still open on Windows */ }
+    if (x.converting && x.path) for (const hdr of [false, true]) try { rmSync(tvTempName(x.path, hdr), { force: true }) } catch { /* still open on Windows */ }
   }
   for (const c of probes.values()) killTree(c)
 })
