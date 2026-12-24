@@ -1,5 +1,5 @@
 // "Old TV" quality: files that a TV from about 2013 can play from USB. Pure helpers, no Electron imports.
-// The target, tested against a 2014 Sony Bravia:
+// The target, made for a 2014 Sony Bravia:
 // - Normal video: H.264 up to level 4.1 in MP4 with the index first, at most 1920x1080 at 30 fps or 1280x720 at 60 fps.
 // - 10-bit or HDR video: HEVC Main 10 in MKV, at most 1920x1080.
 // - Sound: AAC-LC stereo, or AC3 up to 5.1.

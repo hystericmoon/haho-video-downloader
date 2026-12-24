@@ -24,7 +24,7 @@ function valid() {
 }
 if (!process.argv.includes('--force') && valid()) { console.log('Windows tools already present and verified, skipping.'); process.exit(0) }
 
-const H = { 'User-Agent': 'video-downloader-build', Accept: 'application/vnd.github+json' }
+const H = { 'User-Agent': 'video-downloader-build', Accept: 'application/vnd.github+json', ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) }
 async function json(url) { const r = await fetch(url, { headers: H }); if (!r.ok) fail(`${url} -> HTTP ${r.status}`); return r.json() }
 async function bytes(url) { const r = await fetch(url, { headers: { 'User-Agent': H['User-Agent'] }, redirect: 'follow' }); if (!r.ok) fail(`${url} -> HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()) }
 function sums(text) {

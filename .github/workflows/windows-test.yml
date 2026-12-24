@@ -1,0 +1,36 @@
+# Builds the Windows installer, installs it, and tests the installed app. Started by hand. It does not release anything.
+name: Windows test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/cache@v4
+        with: { path: vendor/win, key: 'win-tools-${{ hashFiles(''scripts/fetch-win-tools.mjs'') }}' }
+      - run: npm ci
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }
+      - run: npm run test:parser
+      - run: npx electron-vite build
+      - run: node scripts/fetch-win-tools.mjs
+        env: { GITHUB_TOKEN: '${{ github.token }}' }
+      - run: npx electron-builder --win nsis --x64 --config electron-builder.json --publish never
+      - name: Install the app
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/*Setup*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Haho Video Downloader.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'The app is not installed' }
+          "APP_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - run: node scripts/win-test.mjs
+        env: { VD_SHOTS: shots }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: shots, retention-days: 7 }
