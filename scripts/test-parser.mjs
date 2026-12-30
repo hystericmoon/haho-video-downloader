@@ -34,6 +34,9 @@ test('parseLine', () => {
   const m = parseLine('VDMETA {"title":"Me | zoo","thumbnail":"https://i/x.jpg","filename":"/tmp/a/Me.mp4","extractor_key":"Youtube","webpage_url_domain":"youtube.com"}')
   assert.equal(m.title, 'Me | zoo'); assert.equal(m.site, 'Youtube'); assert.equal(m.domain, 'youtube.com')
   assert.deepEqual(parseLine('VDFILE /tmp/a/Me.mp4'), { kind: 'file', path: '/tmp/a/Me.mp4' })
+  // The real form: JSON, so Windows cannot lose letters of the name.
+  assert.deepEqual(parseLine('VDFILE "C:\\\\a\\\\\\u0627\\u0644\\u0644\\u0647 \\uff5c x.mp4"'), { kind: 'file', path: 'C:\\a\\الله ｜ x.mp4' })
+  assert.equal(parseLine('VDFILE "broken'), null)
   assert.deepEqual(parseLine('[download] Downloading item 3 of 12'), { kind: 'item', pos: 3, total: 12 })
   assert.equal(parseLine('[download] Destination: x'), null)
   assert.equal(parseLine('VDMETA {broken'), null)

@@ -214,7 +214,8 @@ export function buildArgs(a: ArgInput): string[] {
     '-o', out,
     '--progress-template', 'download:VDPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--print', 'before_dl:VDMETA %(.{title,thumbnail,filename,extractor_key,webpage_url_domain,playlist_index})j',
-    '--print', 'after_move:VDFILE %(filepath)s',
+    // As JSON (plain ASCII): Windows drops Arabic letters and signs like the wide "|" from normal output.
+    '--print', 'after_move:VDFILE %(filepath)j',
     '--', a.url
   )
   return args

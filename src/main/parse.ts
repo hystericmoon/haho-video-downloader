@@ -38,7 +38,11 @@ export function parseLine(line: string): ParsedLine {
       return null
     }
   }
-  if (l.startsWith('VDFILE ')) return { kind: 'file', path: l.slice(7) }
+  if (l.startsWith('VDFILE ')) {
+    const v = l.slice(7)
+    if (!v.startsWith('"')) return { kind: 'file', path: v }
+    try { return { kind: 'file', path: String(JSON.parse(v)) } } catch { return null }
+  }
   const m = /^\[download\] Downloading item (\d+) of (\d+)/.exec(l)
   if (m) return { kind: 'item', pos: Number(m[1]), total: Number(m[2]) }
   return null
