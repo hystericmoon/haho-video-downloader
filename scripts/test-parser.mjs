@@ -329,6 +329,9 @@ test('cookie failures map to plain messages', () => {
   assert.equal(errorFix('Operation not permitted Cookies.binarycookies', 'safari'), 'fulldisk')
   assert.match(friendlyError('ERROR: could not find chrome cookies database in "/x"', 'chrome'), /Could not find Chrome/)
   assert.match(friendlyError('ERROR: failed to decrypt keychain', 'chrome'), /Keychain/)
+  // Real yt-dlp texts on Windows.
+  for (const t of ['ERROR: Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271  for more info', 'ERROR: Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927  for more info'])
+    assert.match(friendlyError(t, 'edge'), /^Windows does not let this app read Edge sign-in\. .*Firefox/)
   assert.equal(cookieProblem('Operation not permitted', 'off'), null)
   assert.equal(cookieProblem('Operation not permitted', undefined), null)
   assert.equal(errorFix('ERROR: Video unavailable', 'safari'), '')

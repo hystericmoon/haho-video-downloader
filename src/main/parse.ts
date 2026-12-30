@@ -62,6 +62,9 @@ export function cookieProblem(stderr: string, browser: Browser | undefined): { m
     return { message: 'Safari needs Full Disk Access. Open System Settings, Privacy and Security, Full Disk Access, and turn on Haho Video Downloader.', fix: 'fulldisk' }
   if (/could not find .* cookies database|cookies database .*not found|no such file or directory.*cookies/.test(s))
     return { message: `Could not find ${name}. Pick another browser in Settings.`, fix: '' }
+  // Windows only: the browser locks its cookie file, or encrypts it so that no other app can read it.
+  if (/could not copy .*cookie database|dpapi/.test(s))
+    return { message: `Windows does not let this app read ${name} sign-in. In Settings, pick Firefox or turn off Browser sign-in.`, fix: '' }
   if (/keychain|safe storage|decrypt/.test(s))
     return { message: `${name} asked for your Keychain. Allow it for Haho Video Downloader, then try again.`, fix: '' }
   if (/cookies/.test(s) && /(could not|couldn't|cannot|can't|failed|unable|error)/.test(s) && !/sign in|log in|login|private/.test(s))
