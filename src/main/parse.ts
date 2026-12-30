@@ -73,6 +73,11 @@ export function friendlyError(stderr: string, browser?: Browser): string {
   const c = cookieProblem(stderr, browser)
   if (c) return c.message
   const s = stderr.toLowerCase()
+  // YouTube playlists. Checked first: these texts also match the video and connection rules below.
+  if (/playlist type is unviewable/.test(s)) return 'YouTube does not let apps open this kind of playlist. Use the link of one video.'
+  if (/playlist does not exist/.test(s)) return 'This playlist was not found. It can be private or deleted.'
+  // YouTube answers 400 when the playlist id is cut off or mistyped.
+  if (/\[youtube:tab\][^\n]*http error 400/.test(s)) return 'This playlist link is wrong or not complete. Copy the full link and try again.'
   if (/private video|private|sign in|log in|login|members-only|age.restrict|confirm your age|cookies/.test(s)) {
     if (browser && browser !== 'off') return `This post needs a sign-in. Make sure you are signed in on ${BROWSER_NAMES[browser] ?? 'that browser'}.`
     return 'This post needs a sign-in. Turn on browser sign-in in Settings.'

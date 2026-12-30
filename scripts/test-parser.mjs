@@ -55,6 +55,11 @@ test('friendlyError', () => {
   assert.equal(friendlyError('ERROR: [vimeo] login required'), signin)
   assert.equal(friendlyError('ERROR: Video unavailable'), 'This video is not available anymore.')
   assert.match(friendlyError('getaddrinfo failed'), /connection/)
+  // Real yt-dlp texts for YouTube playlist links that cannot be opened.
+  assert.match(friendlyError('ERROR: [youtube:tab] PLabc: Unable to download API page: HTTP Error 400: Bad Request (caused by <HTTPError 400: Bad Request>)'), /not complete/)
+  assert.match(friendlyError('ERROR: [youtube:tab] PLabc: YouTube said: The playlist does not exist.'), /playlist was not found/)
+  assert.match(friendlyError('ERROR: [youtube:tab] RDabc: YouTube said: This playlist type is unviewable.'), /kind of playlist/)
+  assert.match(friendlyError('ERROR: [youtube] abc: Unable to download API page: HTTP Error 400: Bad Request'), /connection/)
   assert.equal(friendlyError('ERROR: Unsupported URL: https://example.com'), 'This link didn’t work. Check it and try again.')
   assert.equal(friendlyError(''), 'This link didn’t work. Check it and try again.')
   assert.ok(!/ERROR|yt-dlp|http/i.test(friendlyError('ERROR: [x] boom https://a')))
