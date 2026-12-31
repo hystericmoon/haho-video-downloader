@@ -1,6 +1,6 @@
 import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
 import { mp4FastStart, TV_ENCODERS, TV_FORMAT, TV_SORT, tvArgs, tvEncoderTest, tvFinalName, tvPlan, tvProgress, tvReady, tvTempName, tvVerified } from '../src/main/tv.ts'
-import { plainName, TV_NAME, tvNameArgs } from '../src/main/tvname.ts'
+import { cleanName, cleanNameArgs, FILE_NAME } from '../src/main/cleanname.ts'
 import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, batchFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
 import { buildProbeArgs, parseProbe, formatDuration, estimateSizes, maxHeightOf, pillHints } from '../src/main/playlist.ts'
 import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText, startOrder, applyOrder, moveWithin, settleOrder } from '../src/main/queue.ts'
@@ -110,7 +110,7 @@ test('video args', () => {
   assert.equal(val(k, '--merge-output-format'), 'mkv'); assert.equal(val(k, '--remux-video'), 'mkv')
   assert.ok(has(args(), '--no-playlist'))
   assert.ok(!has(args(), '--yes-playlist') && !has(args(), '--ignore-errors'))
-  assert.equal(val(args(), '-o'), '/tmp/o/YouTube/%(title)s.%(ext)s')
+  assert.equal(val(args(), '-o'), `/tmp/o/YouTube/${FILE_NAME}.%(ext)s`)
   assert.equal(args().at(-1), base.url); assert.equal(args().at(-2), '--')
   for (const x of args()) assert.equal(typeof x, 'string')
 })
@@ -183,29 +183,29 @@ test('siteFolderName', () => {
 
 test('output paths use the site folder', () => {
   const o = (url, p) => val(args({}, { url, ...(p ? { batch: p } : {}) }), '-o')
-  assert.equal(o('https://youtu.be/abc'), '/tmp/o/YouTube/%(title)s.%(ext)s')
-  assert.equal(o('https://m.youtube.com/watch?v=x'), '/tmp/o/YouTube/%(title)s.%(ext)s')
-  assert.equal(o('https://fb.watch/abc/'), '/tmp/o/Facebook/%(title)s.%(ext)s')
-  assert.equal(o('https://www.instagram.com/reels/abc/'), '/tmp/o/Instagram/%(title)s.%(ext)s')
-  assert.equal(o('https://www.ted.com/talks/x'), '/tmp/o/Ted/%(title)s.%(ext)s')
-  assert.equal(o('not a url'), '/tmp/o/Other/%(title)s.%(ext)s')
-  assert.equal(o('https://www.ted.com/playlists/1', { title: 'Best of', index: 1, siteUrl: 'https://www.ted.com/playlists/1' }), '/tmp/o/Ted/Best of/001 - %(title)s.%(ext)s')
-  assert.equal(val(buildArgs({ ...base, folder: '/tmp/o///', options: opts() }), '-o'), '/tmp/o/YouTube/%(title)s.%(ext)s')
+  assert.equal(o('https://youtu.be/abc'), `/tmp/o/YouTube/${FILE_NAME}.%(ext)s`)
+  assert.equal(o('https://m.youtube.com/watch?v=x'), `/tmp/o/YouTube/${FILE_NAME}.%(ext)s`)
+  assert.equal(o('https://fb.watch/abc/'), `/tmp/o/Facebook/${FILE_NAME}.%(ext)s`)
+  assert.equal(o('https://www.instagram.com/reels/abc/'), `/tmp/o/Instagram/${FILE_NAME}.%(ext)s`)
+  assert.equal(o('https://www.ted.com/talks/x'), `/tmp/o/Ted/${FILE_NAME}.%(ext)s`)
+  assert.equal(o('not a url'), `/tmp/o/Other/${FILE_NAME}.%(ext)s`)
+  assert.equal(o('https://www.ted.com/playlists/1', { title: 'Best of', index: 1, siteUrl: 'https://www.ted.com/playlists/1' }), `/tmp/o/Ted/Best of/001 - ${FILE_NAME}.%(ext)s`)
+  assert.equal(val(buildArgs({ ...base, folder: '/tmp/o///', options: opts() }), '-o'), `/tmp/o/YouTube/${FILE_NAME}.%(ext)s`)
 })
 
 test('batch args: one video per process', () => {
   const site = 'https://www.youtube.com/playlist?list=1'
   const a = args({}, { batch: { title: 'My: Mix/Vol 2', index: 5, siteUrl: site } })
   assert.ok(has(a, '--no-playlist')); assert.ok(!has(a, '--yes-playlist')); assert.ok(!has(a, '--playlist-items')); assert.ok(!has(a, '--ignore-errors'))
-  assert.equal(val(a, '-o'), '/tmp/o/YouTube/My Mix Vol 2/005 - %(title)s.%(ext)s', 'position is written into the name')
+  assert.equal(val(a, '-o'), `/tmp/o/YouTube/My Mix Vol 2/005 - ${FILE_NAME}.%(ext)s`, 'position is written into the name')
   assert.equal(a.at(-1), base.url); assert.equal(a.at(-2), '--')
-  assert.equal(val(args({}, { batch: { title: '100% Hits', index: 120, siteUrl: site } }), '-o'), '/tmp/o/YouTube/100%% Hits/120 - %(title)s.%(ext)s')
-  assert.equal(val(args({}, { batch: { title: 'P', index: 1234, siteUrl: site } }), '-o'), '/tmp/o/YouTube/P/1234 - %(title)s.%(ext)s')
+  assert.equal(val(args({}, { batch: { title: '100% Hits', index: 120, siteUrl: site } }), '-o'), `/tmp/o/YouTube/100 Hits/120 - ${FILE_NAME}.%(ext)s`)
+  assert.equal(val(args({}, { batch: { title: 'P', index: 1234, siteUrl: site } }), '-o'), `/tmp/o/YouTube/P/1234 - ${FILE_NAME}.%(ext)s`)
   // without a link for the video: take this position from the list
   const v = args({}, { url: site, batch: { title: 'P', index: 7, siteUrl: site, viaPlaylist: true } })
   assert.ok(has(v, '--yes-playlist') && !has(v, '--no-playlist')); assert.equal(val(v, '--playlist-items'), '7'); assert.equal(v.at(-1), site)
   // the site folder follows the list link, not the video link
-  assert.equal(val(args({}, { url: 'https://cdn.other.com/v/1', batch: { title: 'P', index: 2, siteUrl: 'https://www.ted.com/playlists/1' } }), '-o'), '/tmp/o/Ted/P/002 - %(title)s.%(ext)s')
+  assert.equal(val(args({}, { url: 'https://cdn.other.com/v/1', batch: { title: 'P', index: 2, siteUrl: 'https://www.ted.com/playlists/1' } }), '-o'), `/tmp/o/Ted/P/002 - ${FILE_NAME}.%(ext)s`)
   const all = args({ quality: 'audio', audioFormat: 'm4a', extras: true, from: '0:01', to: '0:09' }, { batch: { title: 'P', index: 1, siteUrl: site } })
   assert.ok(has(all, '-x') && has(all, '--download-sections'))
   assert.ok(has(args({}, { resume: true }), '--continue') && !has(args(), '--continue'))
@@ -542,7 +542,7 @@ test('platform: Windows reserved folder names', () => {
 
 test('output path accepts a Windows folder', () => {
   const a = buildArgs({ url: 'https://vimeo.com/1', options: DEFAULT_OPTIONS, folder: 'C:\\Users\\a\\Downloads\\', ffmpeg: 'C:\\f.exe' })
-  assert.equal(a[a.indexOf('-o') + 1], 'C:\\Users\\a\\Downloads/Vimeo/%(title)s.%(ext)s')
+  assert.equal(a[a.indexOf('-o') + 1], `C:\\Users\\a\\Downloads/Vimeo/${FILE_NAME}.%(ext)s`)
 })
 
 test('salvage after a hard stop (Windows only)', () => {
@@ -859,27 +859,26 @@ test('old TV: ffmpeg arguments and progress', () => {
   assert.equal(tvFinalName('/x/a.b (TV).mp4', true), '/x/a.b (TV).mkv'); assert.equal(tvFinalName('/x/a (TV).mp4', false), '/x/a (TV).mp4')
 })
 
-test('old TV: plain names', () => {
+test('clean file names', () => {
   const cases = [
     ['\u0627\u0644\u0644\u0647 \u064a\u0639\u0644\u0645 \uff5c Nasheed By\uff1a Test', "allh y'lm Nasheed By Test"],
     ['\u0645\u064f\u062d\u064e\u0645\u0651\u062f \u0661\u0662\u0663', 'mhmd 123'],
     ['Caf\u00e9 \u00dcber \ud83c\udfb5 "x" <y> a/b\\c:d*e?', 'Cafe Uber x y a b c d e'],
-    ['\u202bAC/DC\u202c 100% [HD] v1.2\nline', 'AC DC 100 HD v1 2 line'],
-    ['\ud83c\udfb5\u65e5\u672c', 'Video'], ['--- dash', 'dash'], ['a'.repeat(59) + ' bcd', 'a'.repeat(59)]
+    ['\u202bAC/DC\u202c 100% [HD] v1.2\nline', 'AC DC 100 HD v1.2 line'],
+    ['\ud83c\udfb5\u65e5\u672c', 'a_B-1'], ['--- dash', 'dash'], ['...hidden. ', 'hidden'], ['a'.repeat(100), 'a'.repeat(100)], ['a'.repeat(99) + ' bcd', 'a'.repeat(99), ' - a_B-1']
   ]
-  for (const [title, want] of cases) assert.equal(plainName(title, 'Video'), want)
-  assert.equal(batchFolderName('\u0646\u0634\u064a\u062f \uff5c 1', 'tv'), 'nshyd 1'); assert.equal(batchFolderName('\ud83c\udfb5', 'tv'), 'Playlist'); assert.equal(batchFolderName('CON', 'tv'), 'CON_')
-  assert.equal(batchFolderName('\u0646\u0634\u064a\u062f', '1080'), '\u0646\u0634\u064a\u062f', 'other qualities keep the title')
+  for (const [title, want] of cases) assert.equal(cleanName(title, 'a_B-1'), want)
+  assert.equal(batchFolderName('\u0646\u0634\u064a\u062f \uff5c 1'), 'nshyd 1'); assert.equal(batchFolderName('\ud83c\udfb5'), 'Playlist'); assert.equal(batchFolderName('CON'), 'CON_')
   // The real yt-dlp must make the same names. Nothing is downloaded.
   const ytdlp = '/opt/homebrew/bin/yt-dlp'
   if (!existsSync(ytdlp)) return
   const dir = mkdtempSync(join(tmpdir(), 'vd-names-'))
   try {
-    for (const [title, want] of cases) {
+    for (const [title, want, cut = ''] of cases) {
       const f = join(dir, 'i.json')
       writeFileSync(f, JSON.stringify({ id: 'a_B-1', title, ext: 'mp4', extractor: 'x', extractor_key: 'X', webpage_url: 'http://127.0.0.1/', formats: [{ url: 'http://127.0.0.1/x.mp4', format_id: '1', ext: 'mp4' }] }))
-      const got = JSON.parse(execFileSync(ytdlp, ['--ignore-config', '--load-info-json', f, '--simulate', ...tvNameArgs(), '-o', TV_NAME, '--print', '%(.{filename,title})j'], { encoding: 'utf8' }))
-      assert.equal(got.filename, `${want} - a_B-1 (TV).mp4`); assert.equal(got.title, title, 'the title is not changed')
+      const got = JSON.parse(execFileSync(ytdlp, ['--ignore-config', '--load-info-json', f, '--simulate', ...cleanNameArgs(), '-o', `${FILE_NAME}.%(ext)s`, '--print', '%(.{filename,title})j'], { encoding: 'utf8' }))
+      assert.equal(got.filename, `${want}${cut}.mp4`); assert.equal(got.title, title, 'the title is not changed')
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
@@ -888,9 +887,9 @@ test('old TV: download arguments', () => {
   const a = args({ quality: 'tv', videoFormat: 'mkv' })
   assert.equal(val(a, '-f'), TV_FORMAT); assert.equal(val(a, '-S'), TV_SORT)
   assert.equal(val(a, '--remux-video'), 'mp4', 'always MP4'); assert.equal(val(a, '--merge-output-format'), 'mp4')
-  assert.ok(val(a, '-o').endsWith('/%(tvname)s - %(tvid)s (TV).%(ext)s'), 'own file name')
+  assert.ok(val(a, '-o').endsWith(`/${FILE_NAME} (TV).%(ext)s`), 'own file name')
   assert.ok(a.every((s) => /^[\x20-\x7e]*$/.test(s)), 'only plain letters on the command line')
-  assert.ok(!args({ quality: '1080' }).includes('--replace-in-metadata'))
+  assert.ok(args({ quality: '1080' }).includes('--replace-in-metadata'), 'clean names for every quality')
   assert.ok(!args({ quality: '1080' }).includes('-S'))
   assert.equal(normalizeOptions({ quality: 'tv' }).quality, 'tv')
   assert.equal(qualityLabel({ quality: 'tv', videoFormat: 'mkv', audioFormat: 'mp3' }), 'Old TV MP4')

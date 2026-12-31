@@ -162,7 +162,7 @@ test('live: Stop recording gives a file that plays', { timeout: 120000 }, async 
 
 test('Old TV: normal, HDR and already good videos', { timeout: 180000 }, async () => {
   await P.locator('main [role=radiogroup][aria-label="Quality"]').getByRole('radio', { name: 'Old TV', exact: true }).click()
-  const get = async (id, ext, name = id) => { await submit(`${base}/${encodeURIComponent(id)}.mp4`); return until(`${id} is ready`, async () => { const f = find(`${name} - ${name} (TV).${ext}`); return f && names().filter((n) => n.startsWith(`${name} - `)).length === 1 && (await P.evaluate(() => window.api.historyList())).some((h) => h.path === f && h.status === 'done') && f }, 90000) }
+  const get = async (id, ext, name = id) => { await submit(`${base}/${encodeURIComponent(id)}.mp4`); return until(`${id} is ready`, async () => { const f = find(`${name} (TV).${ext}`); return f && names().filter((n) => n.startsWith(`${name} (TV)`)).length === 1 && (await P.evaluate(() => window.api.historyList())).some((h) => h.path === f && h.status === 'done') && f }, 90000) }
   const v = async (f) => { const [a, b] = probe(f).streams; return [a.codec_name, a.profile, a.width, a.height, a.pix_fmt, a.avg_frame_rate, b.codec_name] }
   assert.deepEqual(await v(await get('fast', 'mp4')), ['h264', 'High', 1920, 1080, 'yuv420p', '30/1', 'aac'])
   assert.equal((await v(await get(ARABIC, 'mp4', PLAIN)))[0], 'h264', 'Arabic letters, emoji and wide signs become a plain name')

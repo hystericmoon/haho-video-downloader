@@ -545,7 +545,7 @@ const pad3 = (n: number) => String(n).padStart(3, '0')
 // Removes the partial files of one video. Before its name is known, looks in the batch folder for its position.
 function cleanItem(j: Job, it: Item) {
   if (it.filename) { cleanPartials(j.folder, it.filename); return }
-  const dir = join(j.folder, siteFolderName(j.url), batchFolderName(j.batch?.title ?? '', j.options.quality))
+  const dir = join(j.folder, siteFolderName(j.url), batchFolderName(j.batch?.title ?? ''))
   try {
     for (const f of readdirSync(dir)) if (f.startsWith(`${pad3(it.index)} - `) && (/\.(part|ytdl)$/.test(f) || /\.f[\w-]+\.\w+(\.part)?$/.test(f))) rmSync(join(dir, f), { force: true })
   } catch { /* no folder yet */ }

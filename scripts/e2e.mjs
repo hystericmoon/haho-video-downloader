@@ -1,4 +1,5 @@
 // End-to-end test: drives the real built app (out/main/index.js) with Playwright.
+import { FILE_NAME } from '../src/main/cleanname.ts'
 import { _electron as electron } from 'playwright'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -413,7 +414,7 @@ function makeSlowDownloader(dir) {
 for a in "$@"; do case "$a" in -J|--version|--help) exec /opt/homebrew/bin/yt-dlp "$@";; esac; done
 echo "$@" >> "$VD_FAKE_LOG"
 out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-final="\${out//%(title)s/Clip}"; final="\${final//%(ext)s/mp4}"; final="\${final//%%/%}"
+t='${FILE_NAME}'; final="\${out//"\$t"/Clip}"; final="\${final//%(ext)s/mp4}"; final="\${final//%%/%}"
 mkdir -p "$(dirname "$final")"
 echo "VDMETA {\\"title\\":\\"Clip\\",\\"thumbnail\\":\\"\\",\\"filename\\":\\"$final\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"playlist_index\\":null}"
 echo partial > "$final.part"
@@ -527,7 +528,7 @@ test('8b. batch: each video is its own download with its own buttons', { timeout
   // Each video was its own process with its own link and its own number.
   const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean)
   assert.ok(calls.every((c) => c.includes('--no-playlist') && !c.includes('--playlist-items') && /watch\?v=/.test(c)), calls.join('\n'))
-  assert.ok(calls.some((c) => c.includes(`/${String(left[0]).padStart(3, '0')} - %(title)s.%(ext)s`)))
+  assert.ok(calls.some((c) => c.includes(`/${String(left[0]).padStart(3, '0')} - ${FILE_NAME}.%(ext)s`)))
   // 8. Remove the card.
   await card.locator('button[aria-label="Remove from list"]').click()
   await P.waitForFunction(() => document.querySelectorAll('.card').length === 0)
@@ -558,7 +559,7 @@ if [[ " $* " == *" -J "* ]]; then
 fi
 echo "DL $url" >> "$VD_FAKE_LOG"
 out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-final="\${out//%(title)s/Clip}"; final="\${final//%(ext)s/mp4}"; final="\${final//%%/%}"
+t='${FILE_NAME}'; final="\${out//"\$t"/Clip}"; final="\${final//%(ext)s/mp4}"; final="\${final//%%/%}"
 mkdir -p "$(dirname "$final")"
 echo "VDMETA {\\"title\\":\\"Clip $id\\",\\"thumbnail\\":\\"\\",\\"filename\\":\\"$final\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"playlist_index\\":null}"
 echo partial > "$final.part"
@@ -1782,14 +1783,14 @@ test('32. Old TV: a video the TV cannot play is converted, cancel keeps the down
 url="\${@: -1}"; id="\${url##*v=}"
 if [[ " $* " == *" -J "* ]]; then echo "{\\"_type\\":\\"video\\",\\"title\\":\\"$id\\",\\"duration\\":4,\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"formats\\":[]}"; exit 0; fi
 out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-final="\${out//%(tvname)s/$id}"; final="\${final//%(tvid)s/1}"; final="\${final//%(ext)s/mp4}"
+t='${FILE_NAME}'; final="\${out//"\$t"/$id}"; final="\${final//%(ext)s/mp4}"
 mkdir -p "$(dirname "$final")"
 echo "VDMETA {\\"title\\":\\"$id\\",\\"thumbnail\\":\\"\\",\\"filename\\":\\"$final\\",\\"extractor_key\\":\\"Youtube\\",\\"webpage_url_domain\\":\\"youtube.com\\",\\"playlist_index\\":null}"
 cp "${dir}/$id.mp4" "$final"
 echo "VDFILE $final"
 `); chmodSync(tool, 0o755)
   const x = await launchExtra({ settings: { folder: out, options: { quality: '720' } }, env: { VD_YTDLP: tool } })
-  const P = x.p, saved = (id) => join(out, 'YouTube', `${id} - 1 (TV).mp4`)
+  const P = x.p, saved = (id) => join(out, 'YouTube', `${id} (TV).mp4`)
   const info = (f) => JSON.parse(execFileSync('/opt/homebrew/bin/ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', f], { encoding: 'utf8' })).streams
   const go = async (id) => { await P.fill('input[aria-label="Video link"]', `https://www.youtube.com/watch?v=${id}`); await P.click('button.go'); return P.locator(`.card:has(.title:text-is("${id}"))`) }
   try {
@@ -1808,7 +1809,7 @@ echo "VDFILE $final"
     // 10-bit HDR stays HDR: HEVC in MKV, and the first MP4 is gone.
     const hdr = await go('hdr')
     await hdr.locator('.check').waitFor({ timeout: 60000 })
-    const [hv, ha] = info(join(out, 'YouTube', 'hdr - 1 (TV).mkv'))
+    const [hv, ha] = info(join(out, 'YouTube', 'hdr (TV).mkv'))
     assert.deepEqual([hv.codec_name, hv.profile, hv.width, hv.height, hv.pix_fmt, hv.color_transfer, hv.color_primaries, ha.codec_name], ['hevc', 'Main 10', 1920, 1080, 'yuv420p10le', 'smpte2084', 'bt2020', 'aac'])
     assert.ok(!existsSync(saved('hdr')))
 
@@ -1817,7 +1818,7 @@ echo "VDFILE $final"
       return window.api.enqueue({ id: 'tvlist', url: u + 'list', options: { quality: 'tv' }, playlist: { title: 'List', indexes: [1, 2], ids: ['hdr', 'bad'], urls: [u + 'hdr', u + 'bad'] } }) }, 'https://www.youtube.com/watch?v=')
     await P.waitForFunction(() => window.__tv.length === 2, null, { timeout: 60000 })
     const list = join(out, 'YouTube', 'List')
-    assert.deepEqual(readdirSync(list).sort(), ['001 - hdr - 1 (TV).mkv', '002 - bad - 1 (TV).mp4'])
+    assert.deepEqual(readdirSync(list).sort(), ['001 - hdr (TV).mkv', '002 - bad (TV).mp4'])
     assert.deepEqual((await P.evaluate(() => window.__tv)).sort(), readdirSync(list).sort().map((f) => join(list, f)))
     rmSync(list, { recursive: true })
 
@@ -1825,7 +1826,7 @@ echo "VDFILE $final"
     writeFileSync(join(dir, 'junk.mp4'), 'not a video')
     const junk = await go('junk')
     await junk.locator('text=The app could not read the file.').waitFor({ timeout: 30000 })
-    assert.match(readFileSync(join(x.ud, 'tv-errors.txt'), 'utf8'), /read\n {2}.*junk - 1 \(TV\)\.mp4\n {2}\S/)
+    assert.match(readFileSync(join(x.ud, 'tv-errors.txt'), 'utf8'), /read\n {2}.*junk \(TV\)\.mp4\n {2}\S/)
     rmSync(saved('junk'))
 
     const long = await go('long')
@@ -1834,7 +1835,7 @@ echo "VDFILE $final"
     await shot2('old-tv-converting.png', P)
     await long.locator('button[aria-label="Cancel download"]').click()
     await long.locator('.meta:has-text("Cancelled")').waitFor({ timeout: 15000 })
-    assert.deepEqual(readdirSync(join(out, 'YouTube')).sort(), ['bad - 1 (TV).mp4', 'good - 1 (TV).mp4', 'hdr - 1 (TV).mkv', 'long - 1 (TV).mp4'], 'no work file is left')
+    assert.deepEqual(readdirSync(join(out, 'YouTube')).sort(), ['bad (TV).mp4', 'good (TV).mp4', 'hdr (TV).mkv', 'long (TV).mp4'], 'no work file is left')
     assert.ok(readFileSync(saved('long')).equals(readFileSync(join(dir, 'long.mp4'))), 'the download is unchanged')
   } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
 })
