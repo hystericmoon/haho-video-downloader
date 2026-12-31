@@ -1,6 +1,7 @@
 import { parseLine, isHttpUrl, friendlyError, errorLineId, cookieProblem, errorFix } from '../src/main/parse.ts'
 import { mp4FastStart, TV_ENCODERS, TV_FORMAT, TV_SORT, tvArgs, tvEncoderTest, tvFinalName, tvPlan, tvProgress, tvReady, tvTempName, tvVerified } from '../src/main/tv.ts'
-import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
+import { plainName, TV_NAME, tvNameArgs } from '../src/main/tvname.ts'
+import { buildArgs, cookiesArgs, speedArgs, liveArgs, normalizeBrowser, normalizeSpeed, parseTime, validateCut, normalizeOptions, normalizeLangs, safeFolderName, batchFolderName, siteFolderName, formatSelector, isYouTubeUrl, DEFAULT_OPTIONS } from '../src/main/args.ts'
 import { buildProbeArgs, parseProbe, formatDuration, estimateSizes, maxHeightOf, pillHints } from '../src/main/playlist.ts'
 import { pickToStart, clampParallel, itemNext, groupState, sortRows, parseSpeed, formatSpeed, parseEta, summarize, summaryText, startOrder, applyOrder, moveWithin, settleOrder } from '../src/main/queue.ts'
 import { addEntry, removeEntry, searchHistory, parseHistory, writeJsonAtomic, loadHistory, HISTORY_CAP } from '../src/main/history.ts'
@@ -14,7 +15,8 @@ import { liveKind } from '../src/main/playlist.ts'
 import { dockPlan, notifyDecision, diskDecision } from '../src/main/alerts.ts'
 import { isKnownPath } from '../src/main/play.ts'
 import { fold, dirOf } from '../src/main/format.ts'
-import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -857,11 +859,38 @@ test('old TV: ffmpeg arguments and progress', () => {
   assert.equal(tvFinalName('/x/a.b (TV).mp4', true), '/x/a.b (TV).mkv'); assert.equal(tvFinalName('/x/a (TV).mp4', false), '/x/a (TV).mp4')
 })
 
+test('old TV: plain names', () => {
+  const cases = [
+    ['\u0627\u0644\u0644\u0647 \u064a\u0639\u0644\u0645 \uff5c Nasheed By\uff1a Test', "allh y'lm Nasheed By Test"],
+    ['\u0645\u064f\u062d\u064e\u0645\u0651\u062f \u0661\u0662\u0663', 'mhmd 123'],
+    ['Caf\u00e9 \u00dcber \ud83c\udfb5 "x" <y> a/b\\c:d*e?', 'Cafe Uber x y a b c d e'],
+    ['\u202bAC/DC\u202c 100% [HD] v1.2\nline', 'AC DC 100 HD v1 2 line'],
+    ['\ud83c\udfb5\u65e5\u672c', 'Video'], ['--- dash', 'dash'], ['a'.repeat(59) + ' bcd', 'a'.repeat(59)]
+  ]
+  for (const [title, want] of cases) assert.equal(plainName(title, 'Video'), want)
+  assert.equal(batchFolderName('\u0646\u0634\u064a\u062f \uff5c 1', 'tv'), 'nshyd 1'); assert.equal(batchFolderName('\ud83c\udfb5', 'tv'), 'Playlist'); assert.equal(batchFolderName('CON', 'tv'), 'CON_')
+  assert.equal(batchFolderName('\u0646\u0634\u064a\u062f', '1080'), '\u0646\u0634\u064a\u062f', 'other qualities keep the title')
+  // The real yt-dlp must make the same names. Nothing is downloaded.
+  const ytdlp = '/opt/homebrew/bin/yt-dlp'
+  if (!existsSync(ytdlp)) return
+  const dir = mkdtempSync(join(tmpdir(), 'vd-names-'))
+  try {
+    for (const [title, want] of cases) {
+      const f = join(dir, 'i.json')
+      writeFileSync(f, JSON.stringify({ id: 'a_B-1', title, ext: 'mp4', extractor: 'x', extractor_key: 'X', webpage_url: 'http://127.0.0.1/', formats: [{ url: 'http://127.0.0.1/x.mp4', format_id: '1', ext: 'mp4' }] }))
+      const got = JSON.parse(execFileSync(ytdlp, ['--ignore-config', '--load-info-json', f, '--simulate', ...tvNameArgs(), '-o', TV_NAME, '--print', '%(.{filename,title})j'], { encoding: 'utf8' }))
+      assert.equal(got.filename, `${want} - a_B-1 (TV).mp4`); assert.equal(got.title, title, 'the title is not changed')
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('old TV: download arguments', () => {
   const a = args({ quality: 'tv', videoFormat: 'mkv' })
   assert.equal(val(a, '-f'), TV_FORMAT); assert.equal(val(a, '-S'), TV_SORT)
   assert.equal(val(a, '--remux-video'), 'mp4', 'always MP4'); assert.equal(val(a, '--merge-output-format'), 'mp4')
-  assert.ok(val(a, '-o').endsWith('/%(title)s (TV).%(ext)s'), 'own file name')
+  assert.ok(val(a, '-o').endsWith('/%(tvname)s - %(tvid)s (TV).%(ext)s'), 'own file name')
+  assert.ok(a.every((s) => /^[\x20-\x7e]*$/.test(s)), 'only plain letters on the command line')
+  assert.ok(!args({ quality: '1080' }).includes('--replace-in-metadata'))
   assert.ok(!args({ quality: '1080' }).includes('-S'))
   assert.equal(normalizeOptions({ quality: 'tv' }).quality, 'tv')
   assert.equal(qualityLabel({ quality: 'tv', videoFormat: 'mkv', audioFormat: 'mp3' }), 'Old TV MP4')

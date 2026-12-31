@@ -1,6 +1,7 @@
 // Pure yt-dlp argument builders. No Electron imports, so they can be tested from plain node.
 import type { AudioFormat, Browser, FileOptions, Quality, SpeedLimit, SubMode, VideoFormat } from './types.ts'
 import { TV_FORMAT, TV_SORT } from './tv.ts'
+import { plainName, TV_NAME, tvNameArgs } from './tvname.ts'
 
 export const QUALITIES: Quality[] = ['best', '4k', '1080', '720', 'tv', 'audio']
 export const VIDEO_FORMATS: VideoFormat[] = ['mp4', 'mkv']
@@ -92,6 +93,9 @@ export function safeFolderName(title: string): string {
   v = v.replace(/^\.+/, '').replace(/[. ]+$/, '').slice(0, 80).trim()
   return avoidReserved(v || 'Playlist')
 }
+// The folder of a batch. Old TV gets a short name with plain letters.
+export const batchFolderName = (title: string, quality: Quality): string =>
+  quality === 'tv' ? avoidReserved(plainName(title, 'Playlist', 40)) : safeFolderName(title)
 // Windows cannot use these names, with or without an extension. Adding "_" is harmless on Mac.
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 export function avoidReserved(name: string): string {
@@ -180,7 +184,7 @@ export function buildArgs(a: ArgInput): string[] {
   if (a.live) args.push(...liveArgs(a.url, o.liveFromStart, a.live.wait === true))
 
   args.push('-f', formatSelector(o))
-  if (o.quality === 'tv') args.push('-S', TV_SORT)
+  if (o.quality === 'tv') args.push('-S', TV_SORT, ...tvNameArgs())
   if (audio) {
     args.push('-x', '--audio-format', o.audioFormat, '--audio-quality', '0')
   } else {
@@ -206,9 +210,9 @@ export function buildArgs(a: ArgInput): string[] {
 
   const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.batch?.siteUrl ?? a.url))}`
   // Its own name, so it never meets a file of the same video in another quality.
-  const name = o.quality === 'tv' ? '%(title)s (TV).%(ext)s' : '%(title)s.%(ext)s'
+  const name = o.quality === 'tv' ? TV_NAME : '%(title)s.%(ext)s'
   const out = a.batch
-    ? `${base}/${escTemplate(safeFolderName(a.batch.title))}/${String(a.batch.index).padStart(3, '0')} - ${name}`
+    ? `${base}/${escTemplate(batchFolderName(a.batch.title, o.quality))}/${String(a.batch.index).padStart(3, '0')} - ${name}`
     : `${base}/${name}`
   args.push(
     '-o', out,

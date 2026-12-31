@@ -121,7 +121,7 @@ export function tvArgs(p: TvPlan, input: string, output: string, enc: TvEncoder 
   const a = ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-progress', 'pipe:1', '-nostats', '-i', input,
     '-map', `0:v:${p.video}`, '-map', '0:a?', '-map', '0:s?', '-map_metadata', '0', '-c', 'copy']
   if (!p.copyVideo) {
-    const filter = ["scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2", ...(p.fps ? [`fps=${p.fps}`] : []), `format=${enc.pix}`].join(',')
+    const filter = ["scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv", ...(p.fps ? [`fps=${p.fps}`] : []), `format=${enc.pix}`].join(',')
     a.push('-c:v', enc.name, '-vf', filter, ...enc.args)
   }
   p.audio.forEach((t, i) => {

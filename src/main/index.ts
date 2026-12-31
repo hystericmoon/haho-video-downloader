@@ -1,10 +1,10 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { join, basename, dirname, extname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { errorFix, errorLineId, friendlyError, FULL_DISK_URL, isHttpUrl, parseLine } from './parse'
-import { buildArgs, containerOf, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, safeFolderName, siteFolderName, validateCut } from './args'
+import { batchFolderName, buildArgs, containerOf, DEFAULT_OPTIONS, normalizeBrowser, normalizeOptions, normalizeSpeed, siteFolderName, validateCut } from './args'
 import { buildProbeArgs, parseProbe } from './playlist'
 import { effectiveBrowser, isWin, jsRuntime, killPlan, missingToolsMessage, runtimeEnv, salvagePlan, spawnOptions, toolPaths, ytdlpInstallName } from './platform'
 import { applyOrder, clampParallel, groupState, itemNext, pickToStart, startOrder } from './queue'
@@ -311,6 +311,22 @@ async function salvageRecording(j: Job, ffmpeg: string): Promise<string> {
 
 // ---- Old TV: check the finished file and convert it when the TV cannot play it ----
 const TV_FAILED = 'The video is saved, but it could not be converted for the TV.'
+// What went wrong, in plain words. The details go to tv-errors.txt in the settings folder.
+type TvStep = 'tools' | 'read' | 'convert' | 'check' | 'replace'
+const TV_WHY: Record<TvStep, string> = {
+  tools: 'A tool of this app is missing. Install the app again.',
+  read: 'The app could not read the file.',
+  convert: 'The conversion stopped with an error.',
+  check: 'The new file did not pass the check.',
+  replace: 'Another program uses the file. Close it and try again.'
+}
+function logTv(step: TvStep, file: string, detail: string) {
+  const f = join(app.getPath('userData'), 'tv-errors.txt')
+  try {
+    if (sizeOf(f) > 500e3) rmSync(f, { force: true })
+    appendFileSync(f, `${new Date().toISOString()} v${app.getVersion()} ${step}\n  ${file}\n  ${detail.trim().slice(-1500)}\n`)
+  } catch { /* ignore */ }
+}
 type TvPatch = { percent: number; speed: string; eta: string; note: string }
 
 // The graphics card encoder that works on this computer, or null. Tested once, at the start of the app. The Mac uses the processor.
@@ -337,23 +353,26 @@ function fastStart(file: string): boolean {
 
 // `who` is the job or the batch video. Its child is always the running tool, so cancel and quit work as in a download.
 // The original file is replaced only after a full conversion and a check of the new file. `path` is the final file (HDR ends as MKV).
-function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, end: (r: 'ok' | 'failed' | 'stopped', path: string) => void) {
+function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, end: (r: 'ok' | 'failed' | 'stopped', path: string, message: string) => void) {
   const ffmpeg = findTool('ffmpeg'), ffprobe = findTool('ffprobe')
-  if (!ffmpeg || !ffprobe) { end('failed', file); return }
+  if (!ffmpeg || !ffprobe) { logTv('tools', file, ''); end('failed', file, `${TV_FAILED} ${TV_WHY.tools}`); return }
   who.converting = true
-  let tmp = tvTempName(file)
+  let tmp = tvTempName(file), errText = '', message = ''
   const finish = (r: 'ok' | 'failed' | 'stopped', path = file) => {
     who.child = undefined; who.converting = false
     if (r !== 'ok') try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
-    end(r, path)
+    end(r, path, message)
   }
+  const fail = (step: TvStep, detail = errText) => { logTv(step, file, detail); message = `${TV_FAILED} ${TV_WHY[step]}`; finish('failed') }
   const run = (tool: string, args: string[], onOut: (s: string) => void, then: (ok: boolean) => void) => {
     let over = false
+    errText = ''
     const once = (ok: boolean) => { if (over) return; over = true; if (who.stopping) finish('stopped'); else then(ok) }
-    const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'ignore'], ...spawnOptions() })
+    const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'pipe'], ...spawnOptions() })
     who.child = child
+    child.stderr!.setEncoding('utf8').on('data', (s: string) => { errText = (errText + s).slice(-1500) })
     child.stdout!.setEncoding('utf8').on('data', onOut)
-    child.on('error', () => once(false))
+    child.on('error', (e) => { errText = String(e); once(false) })
     child.on('close', (code) => once(code === 0))
   }
   const check = (f: string, then: (p: TvPlan | null) => void) => {
@@ -365,13 +384,13 @@ function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, 
     })
   }
   check(file, (plan) => {
-    if (!plan) return finish('failed')
+    if (!plan) return fail('read')
     if (tvReady(plan)) return finish('ok')
     tmp = tvTempName(file, plan.hdr)
     const show = (percent: number, eta: string) => patch({ percent, speed: '', eta, note: 'Converting for TV' })
     const convert = (encoders: TvEncoder[]) => {
       const total = plan.duration, began = Date.now()
-      const next = () => (encoders.length > 1 ? convert(encoders.slice(1)) : finish('failed'))
+      const next = (step: TvStep, detail = errText) => (encoders.length > 1 ? convert(encoders.slice(1)) : fail(step, detail))
       show(0, '')
       let buf = ''
       run(ffmpeg, tvArgs(plan, file, tmp, encoders[0]), (s) => {
@@ -383,13 +402,22 @@ function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, 
           show(part * 100, formatElapsed((Date.now() - began) / 1000 * (1 - part) / part))
         }
       }, (done) => {
-        if (!done || sizeOf(tmp) === 0) return next()
+        if (!done || sizeOf(tmp) === 0) return next('convert')
         check(tmp, (made) => {
-          if (!tvVerified(plan, made)) return next()
+          if (!tvVerified(plan, made)) return next('check', JSON.stringify({ before: plan, after: made }))
           const final = tvFinalName(file, plan.hdr)
-          try { renameSync(tmp, final) } catch { return finish('failed') }
-          if (final !== file) try { rmSync(file, { force: true }) } catch { /* still open on Windows */ }
-          finish('ok', final)
+          // On Windows a virus scan or a preview can hold the file for a moment, so try for 10 seconds.
+          const replace = (left: number) => {
+            if (who.stopping) return finish('stopped')
+            try { renameSync(tmp, final) } catch (e) {
+              if (left > 0) setTimeout(() => replace(left - 1), 500)
+              else fail('replace', String(e))
+              return
+            }
+            if (final !== file) try { rmSync(file, { force: true }) } catch { /* still open on Windows */ }
+            finish('ok', final)
+          }
+          replace(20)
         })
       })
     }
@@ -468,10 +496,10 @@ function runJob(j: Job) {
     const ok = () => { j.path = f || j.path; if (f) j.size = sizeOf(f); endJob(j, 'done', { percent: 100, path: f || j.folder, speed: '', eta: '', note: '', ...(j.live ? { bytes: j.size } : {}) }) }
     if (j.options.quality !== 'tv' || !f) { ok(); return }
     j.stopping = null; j.path = f
-    makeTvFile(j, f, (p) => jobPatch(j, p), (r, made) => {
+    makeTvFile(j, f, (p) => jobPatch(j, p), (r, made, message) => {
       if (r === 'stopped' && j.stopping === 'remove') jobs.delete(j.id)
       else if (r === 'stopped') endJob(j, 'cancelled', { speed: '', eta: '', note: '' })
-      else if (r === 'failed') endJob(j, 'error', { message: TV_FAILED, speed: '', eta: '', note: '' })
+      else if (r === 'failed') endJob(j, 'error', { message, speed: '', eta: '', note: '' })
       else { f = made; ok() }
       pump()
     })
@@ -517,7 +545,7 @@ const pad3 = (n: number) => String(n).padStart(3, '0')
 // Removes the partial files of one video. Before its name is known, looks in the batch folder for its position.
 function cleanItem(j: Job, it: Item) {
   if (it.filename) { cleanPartials(j.folder, it.filename); return }
-  const dir = join(j.folder, siteFolderName(j.url), safeFolderName(j.batch?.title ?? ''))
+  const dir = join(j.folder, siteFolderName(j.url), batchFolderName(j.batch?.title ?? '', j.options.quality))
   try {
     for (const f of readdirSync(dir)) if (f.startsWith(`${pad3(it.index)} - `) && (/\.(part|ytdl)$/.test(f) || /\.f[\w-]+\.\w+(\.part)?$/.test(f))) rmSync(join(dir, f), { force: true })
   } catch { /* no folder yet */ }
@@ -593,12 +621,12 @@ function runItem(j: Job, it: Item) {
       // A side step such as subtitles can fail after the video itself was saved. Keep the video.
       it.path = filePath || it.path
       if (j.options.quality === 'tv' && filePath) {
-        makeTvFile(it, filePath, (p) => itemPatch(j, it.index, p), (r, made) => {
+        makeTvFile(it, filePath, (p) => itemPatch(j, it.index, p), (r, made, message) => {
           const why = it.stopping
           it.stopping = null
           if (r === 'stopped' && why === 'remove') j.items = j.items.filter((x) => x !== it)
           else if (r === 'stopped') setItem(j, it, 'cancelled', { percent: 0, speed: '', eta: '', note: '', message: '' })
-          else if (r === 'failed') { it.message = TV_FAILED; setItem(j, it, 'error', { message: it.message, speed: '', eta: '', note: '' }) }
+          else if (r === 'failed') { it.message = message; setItem(j, it, 'error', { message: it.message, speed: '', eta: '', note: '' }) }
           else { const n = sizeOf(made); j.size += n - it.size; it.size = n; it.path = made; jobPatch(j, { path: made }); saved() }
           refreshGroup(j); pump()
         })

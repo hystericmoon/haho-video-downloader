@@ -1,0 +1,47 @@
+// File and folder names for "Old TV": short, and only plain Latin letters, digits and a few safe signs.
+// Old TVs and some Windows programs cannot open names with Arabic letters, emoji or wide signs. Arabic is written with Latin letters.
+// Pure helpers. The same rules run here (folder names) and inside yt-dlp (file names).
+
+// [characters, plain text]. The characters go into a regular expression class.
+const LETTERS: [string, string][] = [
+  // Vowel marks, the long line, and invisible direction signs
+  ['\\u0610-\\u061a\\u0640\\u064b-\\u065f\\u0670\\u06d6-\\u06ed\\u0300-\\u036f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff', ''],
+  ['\\u0627\\u0622\\u0623\\u0671\\u0649\\u0629', 'a'], ['\\u0625', 'i'], ['\\u0621\\u0626\\u0624\\u0639', "'"],
+  ['\\u0628', 'b'], ['\\u067e', 'p'], ['\\u062a\\u0637', 't'], ['\\u062b', 'th'], ['\\u062c', 'j'], ['\\u0686', 'ch'],
+  ['\\u062d\\u0647\\u06be\\u06c1', 'h'], ['\\u062e', 'kh'], ['\\u062f\\u0636', 'd'], ['\\u0630', 'dh'], ['\\u0631', 'r'], ['\\u0632\\u0638', 'z'],
+  ['\\u0633\\u0635', 's'], ['\\u0634', 'sh'], ['\\u063a', 'gh'], ['\\u0641', 'f'], ['\\u0642', 'q'], ['\\u0643\\u06a9', 'k'], ['\\u06af', 'g'],
+  ['\\u0644', 'l'], ['\\u0645', 'm'], ['\\u0646', 'n'], ['\\u0648', 'w'], ['\\u064a\\u06cc\\u06d2', 'y'],
+  ...Array.from({ length: 10 }, (_, i): [string, string] => [`\\u066${i}\\u06f${i}`, String(i)]),
+  // European letters with marks
+  ['\\u00c0-\\u00c5\\u0100\\u0102\\u0104', 'A'], ['\\u00e0-\\u00e5\\u0101\\u0103\\u0105', 'a'], ['\\u00c7\\u0106\\u010c', 'C'], ['\\u00e7\\u0107\\u010d', 'c'],
+  ['\\u00c8-\\u00cb\\u0112\\u0118\\u011a', 'E'], ['\\u00e8-\\u00eb\\u0113\\u0119\\u011b', 'e'], ['\\u011e', 'G'], ['\\u011f', 'g'],
+  ['\\u00cc-\\u00cf\\u012a\\u0130', 'I'], ['\\u00ec-\\u00ef\\u012b\\u0131', 'i'], ['\\u0141', 'L'], ['\\u0142', 'l'], ['\\u00d1\\u0143', 'N'], ['\\u00f1\\u0144', 'n'],
+  ['\\u00d2-\\u00d6\\u00d8\\u014c\\u0150', 'O'], ['\\u00f2-\\u00f6\\u00f8\\u014d\\u0151', 'o'], ['\\u015a\\u015e\\u0160\\u0218', 'S'], ['\\u015b\\u015f\\u0161\\u0219', 's'],
+  ['\\u00d9-\\u00dc\\u016a\\u0170', 'U'], ['\\u00f9-\\u00fc\\u016b\\u0171', 'u'], ['\\u00dd', 'Y'], ['\\u00fd\\u00ff', 'y'], ['\\u0179\\u017b\\u017d', 'Z'], ['\\u017a\\u017c\\u017e', 'z'],
+  ['\\u00df', 'ss'], ['\\u00c6', 'AE'], ['\\u00e6', 'ae'], ['\\u0152', 'OE'], ['\\u0153', 'oe'], ['\\u2018\\u2019', "'"]
+]
+const NAME_MAX = 60
+// [regular expression, new text], in order. Both JavaScript (with the "g" flag) and Python read them the same way.
+const RULES: [string, string][] = [
+  ...LETTERS.map(([c, to]): [string, string] => [`[${c}]+?`, to]),
+  ["[^A-Za-z0-9 ()&,'_-]+", ' '], [' +', ' ']
+]
+const TRIM = "^[ ,&'-]+|[ ,&'-]+$"
+
+export function plainName(text: string, fallback: string, max = NAME_MAX): string {
+  let v = text
+  for (const [re, to] of RULES) v = v.replace(new RegExp(re, 'g'), to)
+  const trim = new RegExp(TRIM, 'g')
+  return v.replace(trim, '').slice(0, max).replace(trim, '') || fallback
+}
+
+// yt-dlp flags that make the fields "tvname" and "tvid" from the title and the id. The title itself is not changed.
+export function tvNameArgs(): string[] {
+  const out = ['--parse-metadata', '%(title)s:(?s)(?P<tvname>.+)', '--parse-metadata', '%(id)s:(?s)(?P<tvid>.+)']
+  const add = (re: string, to: string) => out.push('--replace-in-metadata', 'tvname,tvid', re, to)
+  for (const [re, to] of RULES) add(re, to)
+  add(TRIM, ''); add(`^(.{${NAME_MAX}}).+$`, '\\1'); add(TRIM, ''); add('^$', 'Video')
+  return out
+}
+// The id keeps two videos with the same plain title apart.
+export const TV_NAME = '%(tvname)s - %(tvid)s (TV).%(ext)s'
