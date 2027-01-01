@@ -330,17 +330,14 @@ function logTv(step: TvStep, file: string, detail: string) {
 type TvPatch = { percent: number; speed: string; eta: string; note: string }
 
 // The graphics card encoder that works on this computer, or null. Tested once, at the start of the app. The Mac uses the processor.
-let tvHardware: Promise<Record<'h264' | 'hevc', TvEncoder | null>> | null = null
+let tvHardware: Promise<TvEncoder | null> | null = null
 const findTvHardware = () => (tvHardware ??= (async () => {
   const ffmpeg = isWin(process.platform) ? findTool('ffmpeg') : null
-  const first = async (kind: 'h264' | 'hevc') => {
-    if (!ffmpeg) return null
-    for (const e of TV_ENCODERS[kind].slice(0, -1)) {
-      if (await new Promise<boolean>((res) => { execFile(ffmpeg, tvEncoderTest(e), { windowsHide: true, timeout: 20000 }, (err) => res(!err)) })) return e
-    }
-    return null
+  if (!ffmpeg) return null
+  for (const e of TV_ENCODERS.slice(0, -1)) {
+    if (await new Promise<boolean>((res) => { execFile(ffmpeg, tvEncoderTest(e), { windowsHide: true, timeout: 20000 }, (err) => res(!err)) })) return e
   }
-  return { h264: await first('h264'), hevc: await first('hevc') }
+  return null
 })())
 
 function fastStart(file: string): boolean {
@@ -352,7 +349,7 @@ function fastStart(file: string): boolean {
 }
 
 // `who` is the job or the batch video. Its child is always the running tool, so cancel and quit work as in a download.
-// The original file is replaced only after a full conversion and a check of the new file. `path` is the final file (HDR ends as MKV).
+// The original file is replaced only after a full conversion and a check of the new file. `path` is the final file.
 function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, end: (r: 'ok' | 'failed' | 'stopped', path: string, message: string) => void) {
   const ffmpeg = findTool('ffmpeg'), ffprobe = findTool('ffprobe')
   if (!ffmpeg || !ffprobe) { logTv('tools', file, ''); end('failed', file, `${TV_FAILED} ${TV_WHY.tools}`); return }
@@ -386,14 +383,14 @@ function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, 
   check(file, (plan) => {
     if (!plan) return fail('read')
     if (tvReady(plan)) return finish('ok')
-    tmp = tvTempName(file, plan.hdr)
     const show = (percent: number, eta: string) => patch({ percent, speed: '', eta, note: 'Converting for TV' })
-    const convert = (encoders: TvEncoder[]) => {
+    // One attempt is an encoder, with or without the HDR color change. The next one runs when it fails.
+    const convert = (attempts: [TvEncoder, boolean][]) => {
       const total = plan.duration, began = Date.now()
-      const next = (step: TvStep, detail = errText) => (encoders.length > 1 ? convert(encoders.slice(1)) : fail(step, detail))
+      const next = (step: TvStep, detail = errText) => (attempts.length > 1 ? convert(attempts.slice(1)) : fail(step, detail))
       show(0, '')
       let buf = ''
-      run(ffmpeg, tvArgs(plan, file, tmp, encoders[0]), (s) => {
+      run(ffmpeg, tvArgs(plan, file, tmp, ...attempts[0]), (s) => {
         buf += s; const lines = buf.split('\n'); buf = lines.pop() ?? ''
         for (const l of lines) {
           const at = tvProgress(l)
@@ -405,7 +402,7 @@ function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, 
         if (!done || sizeOf(tmp) === 0) return next('convert')
         check(tmp, (made) => {
           if (!tvVerified(plan, made)) return next('check', JSON.stringify({ before: plan, after: made }))
-          const final = tvFinalName(file, plan.hdr)
+          const final = tvFinalName(file)
           // On Windows a virus scan or a preview can hold the file for a moment, so try for 10 seconds.
           const replace = (left: number) => {
             if (who.stopping) return finish('stopped')
@@ -421,12 +418,15 @@ function makeTvFile(who: Job | Item, file: string, patch: (p: TvPatch) => void, 
         })
       })
     }
-    const kind = plan.hdr ? 'hevc' : 'h264'
-    if (plan.copyVideo) return convert([softwareEncoder(kind)]) // the encoder is not used
+    const list = (encoders: TvEncoder[]): [TvEncoder, boolean][] => [
+      ...encoders.map((e): [TvEncoder, boolean] => [e, plan.hdr]),
+      // Last chance for HDR when ffmpeg cannot change the colors: the video plays, but looks pale.
+      ...(plan.hdr ? [[softwareEncoder(), false] as [TvEncoder, boolean]] : [])
+    ]
+    if (plan.copyVideo) return convert(list([softwareEncoder()])) // the encoder is not used
     void findTvHardware().then((hw) => {
       if (who.stopping) return finish('stopped')
-      const h = hw[kind]
-      convert(h ? [h, softwareEncoder(kind)] : [softwareEncoder(kind)])
+      convert(list(hw ? [hw, softwareEncoder()] : [softwareEncoder()]))
     })
   })
 }
@@ -545,7 +545,7 @@ const pad3 = (n: number) => String(n).padStart(3, '0')
 // Removes the partial files of one video. Before its name is known, looks in the batch folder for its position.
 function cleanItem(j: Job, it: Item) {
   if (it.filename) { cleanPartials(j.folder, it.filename); return }
-  const dir = join(j.folder, siteFolderName(j.url), batchFolderName(j.batch?.title ?? ''))
+  const dir = join(j.folder, siteFolderName(j.url) + (j.options.quality === 'tv' ? ' TV' : ''), batchFolderName(j.batch?.title ?? '', j.options.quality === 'tv'))
   try {
     for (const f of readdirSync(dir)) if (f.startsWith(`${pad3(it.index)} - `) && (/\.(part|ytdl)$/.test(f) || /\.f[\w-]+\.\w+(\.part)?$/.test(f))) rmSync(join(dir, f), { force: true })
   } catch { /* no folder yet */ }
@@ -853,7 +853,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   for (const j of jobs.values()) for (const x of [j, ...j.items]) {
     x.stopping = 'cancel'; killTree(x.child)
-    if (x.converting && x.path) for (const hdr of [false, true]) try { rmSync(tvTempName(x.path, hdr), { force: true }) } catch { /* still open on Windows */ }
+    if (x.converting && x.path) try { rmSync(tvTempName(x.path), { force: true }) } catch { /* still open on Windows */ }
   }
   for (const c of probes.values()) killTree(c)
 })

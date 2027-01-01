@@ -1,5 +1,5 @@
 // Names for all saved files and playlist folders: short, and only plain Latin letters, digits and a few safe signs.
-// Old TVs and some Windows programs cannot open names with Arabic letters, emoji or wide signs. Arabic is written with Latin letters.
+// Old TVs and some Windows programs cannot open names with Arabic letters, emoji or wide signs. Arabic and Cyrillic are written with Latin letters.
 // Pure helpers. The same rules run here (folder names) and inside yt-dlp (file names).
 
 // [characters, plain text]. The characters go into a regular expression class.
@@ -18,7 +18,9 @@ const LETTERS: [string, string][] = [
   ['\\u00cc-\\u00cf\\u012a\\u0130', 'I'], ['\\u00ec-\\u00ef\\u012b\\u0131', 'i'], ['\\u0141', 'L'], ['\\u0142', 'l'], ['\\u00d1\\u0143', 'N'], ['\\u00f1\\u0144', 'n'],
   ['\\u00d2-\\u00d6\\u00d8\\u014c\\u0150', 'O'], ['\\u00f2-\\u00f6\\u00f8\\u014d\\u0151', 'o'], ['\\u015a\\u015e\\u0160\\u0218', 'S'], ['\\u015b\\u015f\\u0161\\u0219', 's'],
   ['\\u00d9-\\u00dc\\u016a\\u0170', 'U'], ['\\u00f9-\\u00fc\\u016b\\u0171', 'u'], ['\\u00dd', 'Y'], ['\\u00fd\\u00ff', 'y'], ['\\u0179\\u017b\\u017d', 'Z'], ['\\u017a\\u017c\\u017e', 'z'],
-  ['\\u00df', 'ss'], ['\\u00c6', 'AE'], ['\\u00e6', 'ae'], ['\\u0152', 'OE'], ['\\u0153', 'oe'], ['\\u2018\\u2019', "'"]
+  ['\\u00df', 'ss'], ['\\u00c6', 'AE'], ['\\u00e6', 'ae'], ['\\u0152', 'OE'], ['\\u0153', 'oe'], ['\\u2018\\u2019', "'"],
+  // Cyrillic (Russian and Ukrainian)
+  ['\\u0430', 'a'], ['\\u0410', 'A'], ['\\u0431', 'b'], ['\\u0411', 'B'], ['\\u0432', 'v'], ['\\u0412', 'V'], ['\\u0433\\u0491', 'g'], ['\\u0413\\u0490', 'G'], ['\\u0434', 'd'], ['\\u0414', 'D'], ['\\u0435\\u044d\\u0451', 'e'], ['\\u0415\\u042d\\u0401', 'E'], ['\\u0436', 'zh'], ['\\u0416', 'Zh'], ['\\u0437', 'z'], ['\\u0417', 'Z'], ['\\u0438\\u0456', 'i'], ['\\u0418\\u0406', 'I'], ['\\u0439\\u044b', 'y'], ['\\u0419\\u042b', 'Y'], ['\\u043a', 'k'], ['\\u041a', 'K'], ['\\u043b', 'l'], ['\\u041b', 'L'], ['\\u043c', 'm'], ['\\u041c', 'M'], ['\\u043d', 'n'], ['\\u041d', 'N'], ['\\u043e', 'o'], ['\\u041e', 'O'], ['\\u043f', 'p'], ['\\u041f', 'P'], ['\\u0440', 'r'], ['\\u0420', 'R'], ['\\u0441', 's'], ['\\u0421', 'S'], ['\\u0442', 't'], ['\\u0422', 'T'], ['\\u0443', 'u'], ['\\u0423', 'U'], ['\\u0444', 'f'], ['\\u0424', 'F'], ['\\u0445', 'kh'], ['\\u0425', 'Kh'], ['\\u0446', 'ts'], ['\\u0426', 'Ts'], ['\\u0447', 'ch'], ['\\u0427', 'Ch'], ['\\u0448', 'sh'], ['\\u0428', 'Sh'], ['\\u0449', 'shch'], ['\\u0429', 'Shch'], ['\\u044a\\u042a\\u044c\\u042c', ''], ['\\u044e', 'yu'], ['\\u042e', 'Yu'], ['\\u044f', 'ya'], ['\\u042f', 'Ya'], ['\\u0454', 'ye'], ['\\u0404', 'Ye'], ['\\u0457', 'yi'], ['\\u0407', 'Yi']
 ]
 const NAME_MAX = 100
 // [regular expression, new text], in order. Both JavaScript (with the "g" flag) and Python read them the same way.
@@ -28,9 +30,13 @@ const RULES: [string, string][] = [
 ]
 const TRIM = "^[ .,&'-]+|[ .,&'-]+$"
 
-export function cleanName(text: string, fallback: string, max = NAME_MAX): string {
+// Old TV also drops @mentions, #hashtags (not numbers such as #2) and a "(TV)" at the end.
+const TV_RULES: [string, string][] = [['(^| )[@#][^ 0-9][^ ]*', ' '], ['[(]TV[)] *$', ''], ...RULES]
+const rules = (tv: boolean) => (tv ? TV_RULES : RULES)
+
+export function cleanName(text: string, fallback: string, max = NAME_MAX, tv = false): string {
   let v = text
-  for (const [re, to] of RULES) v = v.replace(new RegExp(re, 'g'), to)
+  for (const [re, to] of rules(tv)) v = v.replace(new RegExp(re, 'g'), to)
   const trim = new RegExp(TRIM, 'g')
   return v.replace(trim, '').slice(0, max).replace(trim, '') || fallback
 }
@@ -39,12 +45,12 @@ export function cleanName(text: string, fallback: string, max = NAME_MAX): strin
 //   vname: the clean title, at most 100 letters. Not set when nothing is left, such as a title with only Japanese letters.
 //   vid:   the clean id of the video, used when there is no vname.
 //   vcut:  the id again, only when the title was cut, so two long titles with the same start stay apart.
-export function cleanNameArgs(): string[] {
+export function cleanNameArgs(tv = false): string[] {
   const out: string[] = []
   const parse = (from: string, to: string) => out.push('--parse-metadata', `${from}:${to}`)
   const swap = (field: string, re: string, to: string) => out.push('--replace-in-metadata', field, re, to)
   parse('%(title)s', '(?s)(?P<vtitle>.+)'); parse('%(id)s', '(?s)(?P<vcode>.+)')
-  for (const [re, to] of RULES) swap('vtitle,vcode', re, to)
+  for (const [re, to] of rules(tv)) swap('vtitle,vcode', re, to)
   swap('vtitle,vcode', TRIM, '')
   parse('%(vtitle)s', `(?P<vname>.{1,${NAME_MAX}})`); swap('vname', TRIM, '')
   parse('%(vcode)s', '(?P<vid>.{1,40})')

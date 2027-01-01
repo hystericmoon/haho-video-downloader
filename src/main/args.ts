@@ -94,7 +94,7 @@ export function safeFolderName(title: string): string {
   return avoidReserved(v || 'Playlist')
 }
 // The folder of a batch: a short name with plain letters.
-export const batchFolderName = (title: string): string => avoidReserved(cleanName(title, 'Playlist', 80))
+export const batchFolderName = (title: string, tv = false): string => avoidReserved(cleanName(title, 'Playlist', 80, tv))
 // Windows cannot use these names, with or without an extension. Adding "_" is harmless on Mac.
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 export function avoidReserved(name: string): string {
@@ -207,14 +207,15 @@ export function buildArgs(a: ArgInput): string[] {
   const cut = validateCut(o.from, o.to)
   if (cut.ok && cut.section) args.push('--download-sections', cut.section, '--force-keyframes-at-cuts')
 
-  const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.batch?.siteUrl ?? a.url))}`
-  // Its own name, so it never meets a file of the same video in another quality.
-  const name = `${FILE_NAME}${o.quality === 'tv' ? ' (TV)' : ''}.%(ext)s`
+  // Old TV has its own site folder, so it never meets (and replaces) a file of the same video in another quality.
+  const tv = o.quality === 'tv'
+  const base = `${a.folder.replace(/[\\/]+$/, '')}/${escTemplate(siteFolderName(a.batch?.siteUrl ?? a.url) + (tv ? ' TV' : ''))}`
+  const name = `${FILE_NAME}.%(ext)s`
   const out = a.batch
-    ? `${base}/${escTemplate(batchFolderName(a.batch.title))}/${String(a.batch.index).padStart(3, '0')} - ${name}`
+    ? `${base}/${escTemplate(batchFolderName(a.batch.title, tv))}/${String(a.batch.index).padStart(3, '0')} - ${name}`
     : `${base}/${name}`
   args.push(
-    ...cleanNameArgs(), '-o', out,
+    ...cleanNameArgs(tv), '-o', out,
     '--progress-template', 'download:VDPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--print', 'before_dl:VDMETA %(.{title,thumbnail,filename,extractor_key,webpage_url_domain,playlist_index})j',
     // As JSON (plain ASCII): Windows drops Arabic letters and signs like the wide "|" from normal output.

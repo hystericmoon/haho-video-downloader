@@ -1769,11 +1769,11 @@ test('26. top bar fade: list scrolls under it, buttons stay readable and clickab
 
 test('32. Old TV: a video the TV cannot play is converted, cancel keeps the download, a good file is left alone', { timeout: 240000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vd-tv-')), out = join(dir, 'out'); mkdirSync(out)
-  const make = (name, sec, size, ...codec) => execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=60:d=${sec}`, '-f', 'lavfi', '-i', `sine=d=${sec}`, ...codec, '-shortest', join(dir, name)])
+  const make = (name, sec, size, ...codec) => execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=60:d=${sec}`, '-f', 'lavfi', '-i', `sine=d=${sec}`, '-ac', '2', ...codec, '-shortest', join(dir, name)])
   const vp9 = ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', '-strict', '-2']
   make('bad.mp4', 4, '1920x1080', ...vp9)
   make('long.mp4', 90, '1920x1080', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
-  make('good.mp4', 2, '1280x720', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart')
+  make('good.mp4', 2, '1280x720', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ar', '44100', '-movflags', '+faststart')
   make('hdr.mp4', 2, '2560x1440', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-profile:v', '2', '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc', '-c:a', 'libopus', '-strict', '-2')
   // A fake yt-dlp that "downloads" one of the files above, named by the id in the link.
   const tool = join(dir, 'yt')
@@ -1790,7 +1790,7 @@ cp "${dir}/$id.mp4" "$final"
 echo "VDFILE $final"
 `); chmodSync(tool, 0o755)
   const x = await launchExtra({ settings: { folder: out, options: { quality: '720' } }, env: { VD_YTDLP: tool } })
-  const P = x.p, saved = (id) => join(out, 'YouTube', `${id} (TV).mp4`)
+  const P = x.p, saved = (id) => join(out, 'YouTube TV', `${id}.mp4`)
   const info = (f) => JSON.parse(execFileSync('/opt/homebrew/bin/ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', f], { encoding: 'utf8' })).streams
   const go = async (id) => { await P.fill('input[aria-label="Video link"]', `https://www.youtube.com/watch?v=${id}`); await P.click('button.go'); return P.locator(`.card:has(.title:text-is("${id}"))`) }
   try {
@@ -1806,19 +1806,18 @@ echo "VDFILE $final"
     await good.locator('.check').waitFor({ timeout: 30000 })
     assert.ok(readFileSync(saved('good')).equals(readFileSync(join(dir, 'good.mp4'))), 'a good file is not touched')
 
-    // 10-bit HDR stays HDR: HEVC in MKV, and the first MP4 is gone.
+    // HDR becomes 8-bit H.264 in MP4.
     const hdr = await go('hdr')
     await hdr.locator('.check').waitFor({ timeout: 60000 })
-    const [hv, ha] = info(join(out, 'YouTube', 'hdr (TV).mkv'))
-    assert.deepEqual([hv.codec_name, hv.profile, hv.width, hv.height, hv.pix_fmt, hv.color_transfer, hv.color_primaries, ha.codec_name], ['hevc', 'Main 10', 1920, 1080, 'yuv420p10le', 'smpte2084', 'bt2020', 'aac'])
-    assert.ok(!existsSync(saved('hdr')))
+    const [hv, ha] = info(saved('hdr'))
+    assert.deepEqual([hv.codec_name, hv.profile, hv.width, hv.height, hv.pix_fmt, ha.codec_name, ha.sample_rate, ha.channels], ['h264', 'High', 1920, 1080, 'yuv420p', 'aac', '44100', 2])
 
     // The same in a playlist: the HDR video and the normal one, each with its own final file.
     await P.evaluate((u) => { window.__tv = []; window.api.onProgress((e) => { if (e.type === 'item' && e.patch.status === 'done') window.__tv.push(e.patch.path) })
       return window.api.enqueue({ id: 'tvlist', url: u + 'list', options: { quality: 'tv' }, playlist: { title: 'List', indexes: [1, 2], ids: ['hdr', 'bad'], urls: [u + 'hdr', u + 'bad'] } }) }, 'https://www.youtube.com/watch?v=')
     await P.waitForFunction(() => window.__tv.length === 2, null, { timeout: 60000 })
-    const list = join(out, 'YouTube', 'List')
-    assert.deepEqual(readdirSync(list).sort(), ['001 - hdr (TV).mkv', '002 - bad (TV).mp4'])
+    const list = join(out, 'YouTube TV', 'List')
+    assert.deepEqual(readdirSync(list).sort(), ['001 - hdr.mp4', '002 - bad.mp4'])
     assert.deepEqual((await P.evaluate(() => window.__tv)).sort(), readdirSync(list).sort().map((f) => join(list, f)))
     rmSync(list, { recursive: true })
 
@@ -1826,7 +1825,7 @@ echo "VDFILE $final"
     writeFileSync(join(dir, 'junk.mp4'), 'not a video')
     const junk = await go('junk')
     await junk.locator('text=The app could not read the file.').waitFor({ timeout: 30000 })
-    assert.match(readFileSync(join(x.ud, 'tv-errors.txt'), 'utf8'), /read\n {2}.*junk \(TV\)\.mp4\n {2}\S/)
+    assert.match(readFileSync(join(x.ud, 'tv-errors.txt'), 'utf8'), /read\n {2}.*junk\.mp4\n {2}\S/)
     rmSync(saved('junk'))
 
     const long = await go('long')
@@ -1835,7 +1834,7 @@ echo "VDFILE $final"
     await shot2('old-tv-converting.png', P)
     await long.locator('button[aria-label="Cancel download"]').click()
     await long.locator('.meta:has-text("Cancelled")').waitFor({ timeout: 15000 })
-    assert.deepEqual(readdirSync(join(out, 'YouTube')).sort(), ['bad (TV).mp4', 'good (TV).mp4', 'hdr (TV).mkv', 'long (TV).mp4'], 'no work file is left')
+    assert.deepEqual(readdirSync(join(out, 'YouTube TV')).sort(), ['bad.mp4', 'good.mp4', 'hdr.mp4', 'long.mp4'], 'no work file is left')
     assert.ok(readFileSync(saved('long')).equals(readFileSync(join(dir, 'long.mp4'))), 'the download is unchanged')
   } finally { await x.close(); rmSync(dir, { recursive: true, force: true }) }
 })

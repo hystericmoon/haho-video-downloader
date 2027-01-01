@@ -84,7 +84,7 @@ before(async () => {
   ff(...pic('640x360', 30, SEG * SEGS), ...tone(SEG * SEGS), ...x264, '-g', String(30 * SEG), '-keyint_min', String(30 * SEG), '-sc_threshold', '0', '-f', 'segment', '-segment_time', String(SEG), '-segment_format', 'mpegts', join(media, 'seg%d.ts'))
   ff(...pic('1920x1080', 60, 3), ...tone(3), ...vp9, join(media, 'fast.mp4'))
   ff(...pic('2560x1440', 30, 2), ...tone(2), '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc', ...vp9, '-profile:v', '2', join(media, 'hdr.mp4'))
-  ff(...pic('1280x720', 30, 2), ...tone(2), ...x264, '-preset', 'veryfast', '-movflags', '+faststart', join(media, 'good.mp4'))
+  ff(...pic('1280x720', 30, 2), ...tone(2), ...x264, '-preset', 'veryfast', '-movflags', '+faststart', '-ac', '2', '-ar', '44100', join(media, 'good.mp4'))
   ff(...pic('1280x720', 30, 2), ...tone(2), ...x264, '-pix_fmt', 'yuvj420p', join(media, 'fullrange.mp4'))
   writeFileSync(join(media, `${ARABIC}.mp4`), readFileSync(join(media, 'fast.mp4')))
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -162,14 +162,14 @@ test('live: Stop recording gives a file that plays', { timeout: 120000 }, async 
 
 test('Old TV: normal, HDR and already good videos', { timeout: 180000 }, async () => {
   await P.locator('main [role=radiogroup][aria-label="Quality"]').getByRole('radio', { name: 'Old TV', exact: true }).click()
-  const get = async (id, ext, name = id) => { await submit(`${base}/${encodeURIComponent(id)}.mp4`); return until(`${id} is ready`, async () => { const f = find(`${name} (TV).${ext}`); return f && names().filter((n) => n.startsWith(`${name} (TV)`)).length === 1 && (await P.evaluate(() => window.api.historyList())).some((h) => h.path === f && h.status === 'done') && f }, 90000) }
+  const get = async (id, ext, name = id) => { await submit(`${base}/${encodeURIComponent(id)}.mp4`); return until(`${id} is ready`, async () => { const f = find(`${name}.${ext}`); return f && names().filter((n) => n.startsWith(`${name}.`)).length === 1 && (await P.evaluate(() => window.api.historyList())).some((h) => h.path === f && h.status === 'done') && f }, 90000) }
   const v = async (f) => { const [a, b] = probe(f).streams; return [a.codec_name, a.profile, a.width, a.height, a.pix_fmt, a.avg_frame_rate, b.codec_name] }
   assert.deepEqual(await v(await get('fast', 'mp4')), ['h264', 'High', 1920, 1080, 'yuv420p', '30/1', 'aac'])
   assert.equal((await v(await get(ARABIC, 'mp4', PLAIN)))[0], 'h264', 'Arabic letters, emoji and wide signs become a plain name')
   assert.equal((await v(await get('fullrange', 'mp4')))[4], 'yuv420p', 'full range colors')
-  const hdr = await get('hdr', 'mkv')
-  assert.deepEqual(await v(hdr), ['hevc', 'Main 10', 1920, 1080, 'yuv420p10le', '30/1', 'aac'])
-  assert.equal(probe(hdr).streams[0].color_transfer, 'smpte2084')
+  const hdr = await get('hdr', 'mp4')
+  assert.deepEqual(await v(hdr), ['h264', 'High', 1920, 1080, 'yuv420p', '30/1', 'aac'])
+  assert.equal(probe(hdr).streams[0].color_transfer, 'bt709', 'normal colors')
   assert.ok(readFileSync(await get('good', 'mp4')).equals(readFileSync(join(media, 'good.mp4'))), 'a good file is not touched')
   await shot('old-tv-done')
   assert.equal(leftovers(), '')
